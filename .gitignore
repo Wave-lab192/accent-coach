@@ -5,3 +5,6 @@ dist/
 backend/data/
 *.pyc
 .env
+backend/models/
+.wheels/
+backend/sheets_url.txt
