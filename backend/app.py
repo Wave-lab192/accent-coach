@@ -1,5 +1,4 @@
-import csv
-import hashlib
+﻿import hashlib
 import io
 import json
 import threading
@@ -16,17 +15,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import analyze
+import gen
+import stats
 from sentences import SENTENCES
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 AUDIO = DATA / "audio"
 AUDIO.mkdir(parents=True, exist_ok=True)
-HISTORY = DATA / "history.csv"
+HISTORY = DATA / "history.csv"  # old CSV log, imported into SQLite by import_history.py
 SHEETS_URL_FILE = ROOT / "sheets_url.txt"  # paste your Apps Script web-app URL here (git-ignored)
 VOICE = "en_US-lessac-medium"  # shortcut: one US voice; a UK toggle would add en_GB-alba-medium
 VOICE_URL = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/{VOICE}"
-FIELDS = ["time", "text", "overall", "phonemes", "stress", "intonation", "issues"]
 
 app = FastAPI()
 app.mount("/audio", StaticFiles(directory=AUDIO), name="audio")
@@ -78,8 +78,9 @@ def ref(req: RefReq):
     return {"audio": url}
 
 
+
 @app.post("/api/assess")
-async def assess(text: str = Form(...), audio: UploadFile = File(...)):
+async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str = Form("preset"), focus: str = Form("")):
     text = text.strip()
     if not analyze.target_words(text):
         raise HTTPException(400, "Sentence has no words.")
@@ -88,43 +89,58 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...)):
         raise HTTPException(400, "Expected 16 kHz mono WAV.")
     if len(wav) < analyze.SR * 0.5 or np.abs(wav).max() < 0.01:
         raise HTTPException(400, "Recording is empty or too quiet. Check your microphone.")
+    wav, quality = analyze.clean_audio(wav)
     name = f"user_{int(time.time() * 1000)}.wav"
-    sf.write(AUDIO / name, wav, analyze.SR)
+    sf.write(AUDIO / name, wav, analyze.SR)  # trimmed version, so replay timestamps match the analysis
     ref_url, ref_an = reference(text)
     try:
         result = analyze.grade(analyze.analyze_audio(wav, text), ref_an, text)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text}
-    log_attempt(text, result)
+    result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text, "audio_quality": quality}
+    attempt, sounds = stats.save_attempt(result, mode, focus)
+    sync_sheet({"attempt": attempt, "sounds": sounds})
     return result
 
 
 @app.get("/api/history")
 def history():
-    if not HISTORY.exists():
-        return []
-    with HISTORY.open(encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+    return stats.history()
 
 
-def log_attempt(text, result):
-    s = result["scores"]
-    row = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "text": text, "overall": s["overall"], "phonemes": s["phonemes"],
-           "stress": s["stress"], "intonation": s["intonation"], "issues": "; ".join(result["issues"])}
-    new = not HISTORY.exists()
-    with HISTORY.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, FIELDS)
-        if new:
-            w.writeheader()
-        w.writerow(row)
+@app.get("/api/stats")
+def get_stats():
+    return stats.summary()
+
+
+class GenReq(BaseModel):
+    group: str = "weakest"
+
+
+@app.get("/api/groups")
+def groups():
+    return list(stats.GROUPS)
+
+
+@app.post("/api/generate")
+def generate(req: GenReq):
+    group = req.group
+    if group == "weakest":
+        weak = stats.summary()["weakest"]
+        group = weak[0]["name"] if weak else "L / R"
+    if group not in stats.GROUPS and group not in analyze.ENGLISH:
+        raise HTTPException(400, f"Unknown sound group: {group}")
+    return gen.generate(group)
+
+
+def sync_sheet(payload):
+    """Best-effort push to the Google Sheet; SQLite is the source of truth."""
     if SHEETS_URL_FILE.exists() and SHEETS_URL_FILE.read_text().strip():
-        # The CSV is the source of truth; Sheets sync is best-effort in the background.
-        threading.Thread(target=_post_sheet, args=(SHEETS_URL_FILE.read_text().strip(), row), daemon=True).start()
+        threading.Thread(target=_post_sheet, args=(SHEETS_URL_FILE.read_text().strip(), payload), daemon=True).start()
 
 
-def _post_sheet(url, row):
+def _post_sheet(url, payload):
     try:
-        requests.post(url, data=json.dumps(row), timeout=20)
+        requests.post(url, data=json.dumps(payload, ensure_ascii=False), timeout=30)
     except requests.RequestException as e:
         print("Google Sheets sync failed:", e)

@@ -1,4 +1,4 @@
-"""Pronunciation analysis: wav2vec2 phoneme CTC + forced alignment + pitch/stress."""
+﻿"""Pronunciation analysis: wav2vec2 phoneme CTC + forced alignment + pitch/stress."""
 import os
 import re
 
@@ -28,7 +28,35 @@ ID2TOK = {i: t for t, i in VOCAB.items()}
 BLANK = _proc.tokenizer.pad_token_id
 _espeak = EspeakBackend(ACCENT, with_stress=True)
 VOWEL_CHARS = set("aeiouɪʊɛæɑɔʌəɚɜɐᵻɒ")
-MAXTOK = max(len(t) for t in VOCAB)
+# General American phone set. The model's vocab also has multilingual combos (ɑːɹ, ɛɹ, iə, ju...) that it
+# emits inconsistently for English, so targets and decoded output are both split into these units.
+ENGLISH = {
+    "p", "b", "t", "d", "k", "ɡ", "f", "v", "θ", "ð", "s", "z", "ʃ", "ʒ", "h", "tʃ", "dʒ", "m", "n", "ŋ",
+    "l", "ɹ", "j", "w", "ɾ", "ʔ", "iː", "i", "ɪ", "eɪ", "ɛ", "æ", "ɑː", "ɔː", "ɔ", "oʊ", "ʊ", "uː", "ʌ",
+    "ə", "ɚ", "ɜː", "aɪ", "aʊ", "ɔɪ", "ᵻ", "ɐ", "əl", "n̩",
+} & set(VOCAB)
+MAXTOK = max(len(t) for t in ENGLISH)
+
+
+def split_english(s):
+    """Greedy longest-match of an IPA string onto ENGLISH; None if it doesn't fully decompose."""
+    out, i = [], 0
+    while i < len(s):
+        n = next((n for n in range(min(MAXTOK, len(s) - i), 0, -1) if s[i:i + n] in ENGLISH), 0)
+        if not n:
+            return None
+        out.append(s[i:i + n])
+        i += n
+    return out
+
+
+# Probability mass of a combo token (e.g. "ɑːɹ") also counts as evidence for its parts ("ɑː", "ɹ").
+ALT = {t: [VOCAB[t]] for t in ENGLISH}
+for _tok, _id in VOCAB.items():
+    _parts = split_english(_tok) if _tok not in ENGLISH else None
+    if _parts and len(_parts) > 1:
+        for _p in {_parts[0], _parts[-1]}:
+            ALT[_p].append(_id)
 
 # Substitutions that are normal in native General American speech -> not an error.
 OK_VARIANTS = {
@@ -38,7 +66,19 @@ OK_VARIANTS = {
     ("ɑː", "ɔː"), ("ɔː", "ɑː"), ("ɑː", "ɑ"), ("ə", "ɚ"), ("ɚ", "ə"),
 }
 
-G_OK = 0.5  # mean posterior of the target phone above which it counts as native-like
+CONFUSE = {
+    "l": "ɹ n", "ɹ": "l w", "θ": "t s f ð", "ð": "d z v", "v": "w f b", "w": "v", "iː": "ɪ", "ɪ": "iː ɛ",
+    "æ": "ɛ ɑː", "z": "s", "s": "ʃ θ", "ʃ": "s tʃ", "tʃ": "ʃ", "dʒ": "tʃ j", "n": "ŋ l",
+    "ŋ": "n", "t": "d", "d": "t", "k": "ɡ", "ɡ": "k", "p": "b", "b": "p", "ʊ": "uː", "uː": "ʊ",
+    "f": "p", "ʒ": "ʃ dʒ",
+}
+CONFUSE = {k: v.split() for k, v in CONFUSE.items()}
+
+# Calibrated on 167 real takes vs. native TTS: once the model recognizes a sound its posterior is high for
+# both, so strictness comes from the rival check: native speech rarely gives the confusable sound >25% (ɛ/æ and s/z left out: the reference voice itself blurs them).
+G_OK = 0.5
+RIVAL_YELLOW = 0.25
+SLIP_GOP = 0.7  # see grade(): decoder disagreed but the aligner found the target clearly
 
 
 def is_vowel(tok):
@@ -46,7 +86,8 @@ def is_vowel(tok):
 
 
 def tokenize_ipa(ipa):
-    """Greedy longest-match of espeak IPA onto model vocab; returns [(phone, stress)]."""
+    """Greedy longest-match of espeak IPA onto the English phone set; returns [(phone, stress)]."""
+    ipa = ipa.replace("iə", "i")  # espeak's "really" = ɹiəli; Americans say a plain i there
     out, stress, i = [], 0, 0
     while i < len(ipa):
         c = ipa[i]
@@ -55,7 +96,7 @@ def tokenize_ipa(ipa):
             i += 1
             continue
         for n in range(min(MAXTOK, len(ipa) - i), 0, -1):
-            if ipa[i:i + n] in VOCAB and ipa[i:i + n] not in ("<pad>", "<s>", "</s>", "<unk>"):
+            if ipa[i:i + n] in ENGLISH:
                 tok = ipa[i:i + n]
                 out.append((tok, stress if is_vowel(tok) else 0))
                 if is_vowel(tok):
@@ -132,7 +173,8 @@ def greedy_decode(logp):
     out, prev = [], None
     for i in ids:
         if i != prev and i != BLANK:
-            out.append(ID2TOK[int(i)])
+            tok = ID2TOK[int(i)]
+            out.extend(split_english(tok) or [tok] if tok not in ENGLISH else [tok])
         prev = i
     return out
 
@@ -180,7 +222,30 @@ def pitch_semitones(wav):
         return t, np.full_like(f0, np.nan)
     st = np.full_like(f0, np.nan)
     st[voiced] = 12 * np.log2(f0[voiced] / np.median(f0[voiced]))
+    # drop octave jumps / creak: points far from a 7-frame running median
+    pad = np.pad(st, 3, constant_values=np.nan)
+    med = np.array([np.nanmedian(pad[i:i + 7]) if not np.all(np.isnan(pad[i:i + 7])) else np.nan for i in range(len(st))])
+    st[np.abs(st - med) > 4] = np.nan
     return t, st
+
+
+def clean_audio(wav):
+    """Trim leading/trailing silence and normalize loudness. Returns (wav, quality flags)."""
+    peak = float(np.abs(wav).max())
+    clipped = float(np.mean(np.abs(wav) >= 0.99)) > 0.001
+    hop = int(0.02 * SR)
+    rms = np.sqrt(np.convolve(wav ** 2, np.ones(hop) / hop, mode="same"))[::hop]
+    speech = np.nonzero(rms > max(rms.max() * 0.06, 0.003))[0]  # ~ -24 dB below the loudest part
+    if len(speech):
+        # keep exactly 0.15 s before and 0.2 s after speech (zero-padded if the take started/ended abruptly),
+        # so every take gives the model the same context however early you started talking
+        a, b = speech[0] * hop - int(0.15 * SR), (speech[-1] + 1) * hop + int(0.2 * SR)
+        wav = np.concatenate([np.zeros(max(-a, 0), np.float32), wav[max(a, 0):b], np.zeros(max(b - len(wav), 0), np.float32)])
+    level_db = 20 * np.log10(np.sqrt(np.mean(wav ** 2)) + 1e-9)
+    # aim for RMS -20 dBFS, but never push peaks past 0.95 (scaling must not create clipping)
+    gain = min(0.1 / (np.sqrt(np.mean(wav ** 2)) + 1e-9), 0.95 / (np.abs(wav).max() + 1e-9))
+    wav = (wav * gain).astype(np.float32)
+    return wav, {"clipped": clipped, "too_quiet": peak < 0.05, "level_db": round(float(level_db), 1)}
 
 
 def segment_audio(wav, words, spans):
@@ -205,8 +270,19 @@ def analyze_audio(wav, text):
     probs[:, BLANK] = 0
     probs /= probs.sum(1, keepdims=True) + 1e-9
     flat = [ph for w in words for ph in w["phones"]]
-    for ph, tok, (a, b) in zip(flat, tokens, spans):
-        ph["gop"] = float(probs[a:b + 1, tok].mean())
+    raw = np.exp(logp)
+    for ph, (a, b) in zip(flat, spans):
+        seg = probs[a:b + 1]
+        own = seg[:, ALT[ph["p"]]].sum(1)
+        ph["gop"] = float(own.mean())
+        # peak: how strongly the sound shows up at all (blank included) - weak/unreleased finals score low
+        ph["peak"] = float(raw[a:b + 1][:, ALT[ph["p"]]].sum(1).max())
+        # rival: share of the classic confusable sound (l vs r, th vs t, ee vs i...) at the same moment
+        ph["rival"], ph["rival_p"] = 0.0, None
+        for c in CONFUSE.get(ph["p"], ()):
+            share = float((seg[:, VOCAB[c]] / (own + seg[:, VOCAB[c]] + 1e-9)).max())
+            if share > ph["rival"]:
+                ph["rival"], ph["rival_p"] = share, c
     t, st = pitch_semitones(wav)
     for ph in flat:
         m = (t >= ph["start"]) & (t < ph["end"]) & ~np.isnan(st)
@@ -276,17 +352,26 @@ def grade(user, ref, text):
     issues = []
     for w, rw in zip(words, rwords):
         w["notes"] = []
-        for ph in w["phones"]:
+        for i, ph in enumerate(w["phones"]):
             p, h = ph["p"], ph["heard"]
+            final = i == len(w["phones"]) - 1 and not is_vowel(p)
+            leaning = ph["rival"] >= (0.4 if p == "ɪ" else RIVAL_YELLOW) and not (p == "z" and final)  # final z is often half-devoiced natively
             if h == p or (p, h) in OK_VARIANTS or (h in ("t", "d", "ɾ") and ph.get("flap_ok")):
-                ph["status"] = "green" if ph["gop"] >= G_OK else "yellow"
-            elif h is None and ph.get("optional"):
+                # recognized, but strict mode wants it clean: unclear, or drifting toward its confusable partner = yellow
+                ph["status"] = "green" if ph["gop"] >= G_OK and not leaning else "yellow"
+            elif h is None and (ph.get("optional") or p in ("ə", "ɐ", "ᵻ")):  # weak vowels often vanish in native speech
                 ph["status"] = "green"
-            elif h is None:
-                ph["status"] = "red"
             else:
-                ph["status"] = "red" if ph["gop"] < G_OK else "yellow"
-            if ph["status"] != "green":
+                # wrong sound or dropped. If the aligner still found clear evidence of the target, the free decode
+                # probably slipped (it does on native audio too), so call it "unclear" instead of wrong.
+                # Never forgive the Thai-speaker habits themselves: a dropped final consonant or a classic swap.
+                habit = (h is None and final) or h in CONFUSE.get(p, ())
+                ph["status"] = "yellow" if ph["gop"] >= SLIP_GOP and not habit else "red"
+            ph["leaning"] = ph["rival_p"] if ph["status"] == "yellow" and leaning else None
+            if ph["leaning"]:
+                ph["tip"] = f"Close, but it drifted toward /{ph['rival_p']}/. " + tip_for(p, ph["rival_p"])
+                issues.append(f"/{p}/ leaning /{ph['rival_p']}/")
+            elif ph["status"] != "green":
                 ph["tip"] = tip_for(p, h if h != p else p)
                 issues.append(f"/{p}/→{'dropped' if h is None else '/' + h + '/'}" if h != p else f"/{p}/ unclear")
         if w["inserted"]:
@@ -344,14 +429,14 @@ def grade(user, ref, text):
         w["start"], w["end"] = max(w["phones"][0]["start"] - 0.05, 0), w["phones"][-1]["end"]
         w["ref_start"], w["ref_end"] = max(rw["phones"][0]["start"] - 0.05, 0), rw["phones"][-1]["end"]
     intonation = compare_pitch(user, ref)
-    # Strict: scored per word, and one red word costs 1.5 words, so a few real errors can't hide among easy words.
-    penalty = sum({"green": 0, "yellow": 0.5, "red": 1.5}[worst(p["status"] for p in w["phones"])] for w in words)
+    # Strict: scored per word, and one red word costs 1.5 words (yellow 0.75), so a few real errors can't hide among easy words.
+    penalty = sum({"green": 0, "yellow": 0.75, "red": 1.5}[worst(p["status"] for p in w["phones"])] for w in words)
     pscore = max(0.0, 100 * (1 - penalty / max(len(words), 1)))
     sw = [w["stress_ok"] for w in words if w["stress_ok"] is not None]
     sscore = 100 * sum(sw) / len(sw) if sw else None
     scores = {"phonemes": round(pscore), "stress": None if sscore is None else round(sscore),
               "intonation": intonation["score"]}
-    wts = {"phonemes": 0.6, "stress": 0.2, "intonation": 0.2}
+    wts = {"phonemes": 0.7, "stress": 0.2, "intonation": 0.1}  # intonation scores swing a lot between takes
     got = {k: v for k, v in scores.items() if v is not None}
     avg = sum(wts[k] * v for k, v in got.items()) / sum(wts[k] for k in got)
     scores["overall"] = round(min(avg, scores["phonemes"]))  # good melody can't cover wrong sounds
@@ -359,7 +444,7 @@ def grade(user, ref, text):
         "scores": scores,
         "summary": summary(scores, issues, intonation),
         "words": [{k: w[k] for k in ("text", "status", "ipa_target", "ipa_heard", "syllables", "notes", "start", "end", "ref_start", "ref_end", "stress_ok")}
-                  | {"phones": [{k: ph.get(k) for k in ("p", "heard", "status", "gop", "tip", "stress")} for ph in w["phones"]]}
+                  | {"phones": [{k: ph.get(k) for k in ("p", "heard", "status", "gop", "leaning", "tip", "stress")} for ph in w["phones"]]}
                   for w in words],
         "connected": connected,
         "pitch": intonation["curves"],
@@ -385,7 +470,15 @@ def compare_pitch(user, ref):
     ok = ~np.isnan(r_on) & ~np.isnan(u_on)
     if ok.sum() < 10:
         return {"score": None, "note": "Too little voiced sound to compare intonation.", "curves": curves(rt, rst, uwarp, ust)}
-    r = float(np.corrcoef(r_on[ok], u_on[ok])[0, 1])
+    # Score on one pitch value per vowel (same vowels in both clips): far steadier than frame-by-frame.
+    up = [ph["pitch"] for w in user["words"] for ph in w["phones"] if is_vowel(ph["p"])]
+    rp = [ph["pitch"] for w in ref["words"] for ph in w["phones"] if is_vowel(ph["p"])]
+    both = [(a, b) for a, b in zip(up, rp) if not (np.isnan(a) or np.isnan(b))]
+    if len(both) >= 4:
+        r = float(np.corrcoef(*zip(*both))[0, 1])
+    else:
+        r = float(np.corrcoef(r_on[ok], u_on[ok])[0, 1])
+    r = 0.0 if np.isnan(r) else r
     score = round(max(r, 0) * 100)
     tail = grid >= grid[0] + 0.7 * (grid[-1] - grid[0])
     def slope(v):

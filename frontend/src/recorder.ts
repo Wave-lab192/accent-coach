@@ -1,8 +1,25 @@
 // Records with MediaRecorder, then decodes and resamples to 16 kHz mono WAV in the browser (no ffmpeg needed).
-export async function startRecording(): Promise<() => Promise<Blob>> {
+export type Level = { rms: number; peak: number }
+
+export async function startRecording(onLevel?: (l: Level) => void): Promise<() => Promise<Blob>> {
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+    // auto gain off: it changes your level mid-take, which made scores less comparable between attempts
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   })
+  const meterCtx = new AudioContext()
+  const an = meterCtx.createAnalyser()
+  an.fftSize = 2048
+  meterCtx.createMediaStreamSource(stream).connect(an)
+  const buf = new Float32Array(an.fftSize)
+  let raf = 0
+  const tick = () => {
+    an.getFloatTimeDomainData(buf)
+    let sum = 0, peak = 0
+    for (const v of buf) { sum += v * v; peak = Math.max(peak, Math.abs(v)) }
+    onLevel?.({ rms: Math.sqrt(sum / buf.length), peak })
+    raf = requestAnimationFrame(tick)
+  }
+  tick()
   const rec = new MediaRecorder(stream)
   const chunks: Blob[] = []
   rec.ondataavailable = (e) => chunks.push(e.data)
@@ -10,6 +27,8 @@ export async function startRecording(): Promise<() => Promise<Blob>> {
   return () =>
     new Promise((resolve) => {
       rec.onstop = async () => {
+        cancelAnimationFrame(raf)
+        meterCtx.close()
         stream.getTracks().forEach((t) => t.stop())
         resolve(await toWav16k(new Blob(chunks, { type: rec.mimeType })))
       }

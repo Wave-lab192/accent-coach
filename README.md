@@ -15,7 +15,17 @@ It listens to your recording and grades the actual sounds, not just the words.
 - **Native reference**: Piper TTS (`en_US-lessac-medium`), generated locally.
 - **Feedback**: words and syllables colored green / yellow / red; click a word for target vs. what you said, a plain-English
   mouth tip, and buttons that replay just that word from your recording and from the reference.
-- **History**: every attempt goes to `backend/data/history.csv`, and optionally to a Google Sheet.
+- **Audio cleanup**: leading/trailing silence is trimmed and loudness normalized before grading; the UI shows a live mic
+  level meter and warns about clipping or a too-quiet recording.
+- **Strict grading**: a sound is red when the model heard a different sound (or nothing), and yellow when it was unclear
+  or drifting toward its classic confusable partner (l→r, v→w, th→t, ee→i...).
+- **Stats / Weak spots**: every attempt and every sound in it is stored in SQLite (`backend/data/coach.db`), grouped
+  into Thai-speaker problem areas (L/R, TH, V/W, final consonants, clusters, vowel length...). The Stats tab shows
+  accuracy per group and per sound, common mistakes, problem words and a daily trend; the Practice tab suggests your
+  3 weakest areas.
+- **Custom lines**: "Generate custom line" fills sentence templates from a word bank so the target sound lands at the
+  start, middle and end of words and in clusters, then checks the result with the same phoneme pipeline the grader uses.
+- **Google Sheet sync** (optional): each attempt and its sounds are appended to a Google Sheet.
 
 ## Run it (Windows)
 
@@ -40,7 +50,14 @@ cd frontend; npm install; cd ..
 3. **Deploy → New deployment → Web app**. Execute as: *Me*. Who has access: *Anyone*. Deploy and authorize.
 4. Copy the web-app URL (ends in `/exec`) into a new file `backend/sheets_url.txt`.
 
-Each graded attempt is then appended to the sheet's "Attempts" tab. The local CSV is always written first.
+Each graded attempt is then appended to three tabs, created automatically:
+
+- **Attempts**: attempt_id, time, mode (preset / custom / own), text, overall, phonemes, stress, intonation, focus, missed
+- **Sounds**: attempt_id, time, word, target, heard, result (correct / weak / swapped / dropped), position (start / middle / end / cluster), group
+- **Ear**: time, pair, played, picked, correct (filled by the listening quiz, coming next)
+
+The local SQLite database is always written first; the sheet is a copy. If you already deployed the old script, paste
+the new one and use **Deploy → Manage deployments → Edit → Version: New version** so the URL stays the same.
 
 ## Self-test
 
@@ -52,8 +69,13 @@ Grades a native TTS clip (must score 85+ and be mostly green) and TTS clips with
 
 `backend\.venv\Scripts\python backend\stresstest.py` checks that words spoken with the stress on the wrong syllable are caught.
 
+`backend\.venv\Scripts\python backend\calibrate.py` re-grades every saved attempt with the current scoring and prints
+how consistent the scores are per sentence, to tune thresholds on real recordings.
+
 ## Limits
 
-- Stress detection is approximate; trust phoneme results more.
+- Stress and intonation scores are approximate and swing between takes; trust phoneme results more.
+- The phoneme model was trained on many accents, so once it recognizes a sound it is fairly forgiving. Strictness comes
+  from "heard a different sound" (red) and "drifting toward the confusable sound" (yellow), not from fine voice quality.
 - Scores come from a model trained on many accents, so it can be harsh on unusual voices. Use the replay buttons to judge by ear.
 - US English only for now. A UK version needs an `en-gb` espeak backend and a UK Piper voice (see `ACCENT` in `analyze.py` and `VOICE` in `app.py`).

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { playSegment, startRecording } from './recorder'
+import { playSegment, startRecording, type Level } from './recorder'
 import PitchCanvas, { type Curves } from './PitchCanvas'
+import Stats, { type GroupStat, type StatsData } from './Stats'
 import './App.css'
 
 type Sentence = { level: number; focus: string; text: string }
-type Phone = { p: string; heard: string | null; status: Status; gop: number; tip?: string; stress: number }
+type Phone = { p: string; heard: string | null; status: Status; gop: number; leaning: string | null; tip?: string; stress: number }
 type Status = 'green' | 'yellow' | 'red'
 type Word = {
   text: string; status: Status; ipa_target: string; ipa_heard: string; notes: string[]
@@ -15,8 +16,8 @@ type Result = {
   scores: { overall: number; phonemes: number; stress: number | null; intonation: number | null }
   summary: string; words: Word[]; connected: { kind: string; words: string; note: string }[]
   pitch: Curves; intonation_note: string; user_audio: string; ref_audio: string
+  audio_quality: { clipped: boolean; too_quiet: boolean; level_db: number }
 }
-type HistoryRow = Record<string, string>
 
 const post = async (url: string, body: BodyInit, json = false) => {
   const r = await fetch(url, { method: 'POST', body, headers: json ? { 'Content-Type': 'application/json' } : {} })
@@ -25,26 +26,40 @@ const post = async (url: string, body: BodyInit, json = false) => {
 }
 
 export default function App() {
+  const [tab, setTab] = useState<'practice' | 'stats'>('practice')
   const [sentences, setSentences] = useState<Sentence[]>([])
+  const [groups, setGroups] = useState<string[]>([])
+  const [stats, setStats] = useState<StatsData | null>(null)
   const [text, setText] = useState('I think three things are free.')
+  const [mode, setMode] = useState<{ mode: string; focus: string }>({ mode: 'preset', focus: '' })
+  const [genGroup, setGenGroup] = useState('weakest')
   const [recording, setRecording] = useState(false)
+  const [level, setLevel] = useState<Level>({ rms: 0, peak: 0 })
+  const [clipSeen, setClipSeen] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [result, setResult] = useState<Result | null>(null)
   const [selected, setSelected] = useState<Word | null>(null)
-  const [history, setHistory] = useState<HistoryRow[]>([])
   const stopRef = useRef<null | (() => Promise<Blob>)>(null)
 
-  const loadHistory = () => fetch('/api/history').then((r) => r.json()).then(setHistory)
+  const loadStats = () => fetch('/api/stats').then((r) => r.json()).then(setStats)
   useEffect(() => {
     fetch('/api/sentences').then((r) => r.json()).then(setSentences)
-    loadHistory()
+    fetch('/api/groups').then((r) => r.json()).then(setGroups)
+    loadStats()
   }, [])
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label); setError('')
     try { await fn() } catch (e) { setError(String((e as Error).message)) } finally { setBusy('') }
   }
+
+  const setLine = (t: string, m = 'preset', focus = '') => { setText(t); setMode({ mode: m, focus }); setResult(null) }
+
+  const generate = (group: string) => run('Writing a new line…', async () => {
+    const g = await post('/api/generate', JSON.stringify({ group }), true)
+    setLine(g.text, 'custom', g.group)
+  })
 
   const playReference = () => run('Generating reference…', async () => {
     const { audio } = await post('/api/reference', JSON.stringify({ text }), true)
@@ -53,8 +68,18 @@ export default function App() {
 
   const toggleRecord = async () => {
     if (!recording) {
-      setError('')
-      try { stopRef.current = await startRecording(); setRecording(true) } catch (e) { setError('Microphone: ' + (e as Error).message) }
+      setError(''); setClipSeen(false)
+      try {
+        let hot = 0  // consecutive frames at full scale; one stray sample isn't clipping
+        let held = 0  // slow-decay hold so the meter doesn't flash "too quiet" in the gaps between words
+        stopRef.current = await startRecording((l) => {
+          held = Math.max(l.rms, held * 0.985)
+          setLevel({ rms: held, peak: l.peak })
+          hot = l.peak >= 0.99 ? hot + 1 : 0
+          if (hot >= 3) setClipSeen(true)
+        })
+        setRecording(true)
+      } catch (e) { setError('Microphone: ' + (e as Error).message) }
       return
     }
     setRecording(false)
@@ -63,89 +88,132 @@ export default function App() {
       const fd = new FormData()
       fd.append('text', text)
       fd.append('audio', wav, 'rec.wav')
+      fd.append('mode', mode.mode)
+      fd.append('focus', mode.focus)
       setResult(await post('/api/assess', fd)); setSelected(null)
-      loadHistory()
+      loadStats()
     })
   }
 
   return (
     <div className="app">
       <h1>Accent Coach <small>General American · strict mode</small></h1>
+      <nav className="tabs">
+        <button className={tab === 'practice' ? 'on' : ''} onClick={() => setTab('practice')}>Practice</button>
+        <button className={tab === 'stats' ? 'on' : ''} onClick={() => setTab('stats')}>Stats / Weak spots</button>
+      </nav>
 
-      <section className="pick">
-        <select value="" onChange={(e) => { setText(e.target.value); setResult(null) }}>
-          <option value="">Choose a practice sentence…</option>
-          {[1, 2, 3].map((lv) => (
-            <optgroup key={lv} label={`Level ${lv}`}>
-              {sentences.filter((s) => s.level === lv).map((s) => <option key={s.text} value={s.text}>{s.focus}: {s.text}</option>)}
-            </optgroup>
-          ))}
-        </select>
-        <textarea value={text} onChange={(e) => { setText(e.target.value); setResult(null) }} rows={2} placeholder="…or type/paste your own sentence" />
-        <div className="buttons">
-          <button onClick={playReference} disabled={!!busy || recording}>▶ Hear native reference</button>
-          <button className={recording ? 'rec on' : 'rec'} onClick={toggleRecord} disabled={!!busy}>{recording ? '■ Stop & grade' : '● Record'}</button>
-          {busy && <span className="busy">{busy}</span>}
-        </div>
-        {error && <p className="error">{error}</p>}
-      </section>
+      {tab === 'stats' && stats && <Stats data={stats} onDrill={(g) => { setTab('practice'); generate(g) }} />}
 
-      {result && (
-        <>
-          <section className="scores">
-            {(['overall', 'phonemes', 'stress', 'intonation'] as const).map((k) => (
-              <div key={k} className={'score ' + band(result.scores[k])}>
-                <b>{result.scores[k] ?? '–'}</b><span>{k}{k === 'stress' ? ' (approx.)' : ''}</span>
-              </div>
+      {tab === 'practice' && <>
+        {stats && stats.weakest.length > 0 && <WeakSpots weakest={stats.weakest} onDrill={generate} disabled={!!busy || recording} />}
+
+        <section className="pick">
+          <select value="" onChange={(e) => setLine(e.target.value)}>
+            <option value="">Choose a practice sentence…</option>
+            {[1, 2, 3].map((lv) => (
+              <optgroup key={lv} label={`Level ${lv}`}>
+                {sentences.filter((s) => s.level === lv).map((s) => <option key={s.text} value={s.text}>{s.focus}: {s.text}</option>)}
+              </optgroup>
             ))}
-          </section>
-          <p className="summary">{result.summary}</p>
+          </select>
+          <div className="buttons gen">
+            <button onClick={() => generate(genGroup)} disabled={!!busy || recording}>✨ Generate custom line</button>
+            <select value={genGroup} onChange={(e) => setGenGroup(e.target.value)}>
+              <option value="weakest">for my weakest sound</option>
+              {groups.map((g) => <option key={g} value={g}>for {g}</option>)}
+            </select>
+            {mode.mode === 'custom' && <span className="tag">custom line · {mode.focus}</span>}
+          </div>
+          <textarea value={text} onChange={(e) => setLine(e.target.value, 'own')} rows={2} placeholder="…or type/paste your own sentence" />
+          <div className="buttons">
+            <button onClick={playReference} disabled={!!busy || recording}>▶ Hear native reference</button>
+            <button className={recording ? 'rec on' : 'rec'} onClick={toggleRecord} disabled={!!busy}>{recording ? '■ Stop & grade' : '● Record'}</button>
+            {recording && <Meter level={level} clipped={clipSeen} />}
+            {busy && <span className="busy">{busy}</span>}
+          </div>
+          {error && <p className="error">{error}</p>}
+        </section>
 
-          <section className="diff">
-            {result.words.map((w, i) => (
-              <button key={i} className={'word ' + w.status + (selected === w ? ' sel' : '')} onClick={() => setSelected(w)}>
-                <span className="spell">{w.text}</span>
-                <span className="syls">
-                  {w.syllables.map((s, j) => <span key={j} className={'syl ' + s.status + (s.stressed ? ' stressed' : '')}>{s.ipa}</span>)}
-                </span>
-              </button>
-            ))}
-          </section>
-          <p className="legend"><span className="green">native-like</span> <span className="yellow">slightly off</span> <span className="red">inaccurate</span> · underlined syllable = should be stressed · click a word for details</p>
+        {result && <Results result={result} selected={selected} onSelect={setSelected} />}
+      </>}
+    </div>
+  )
+}
 
-          {selected && <WordDetail w={selected} r={result} />}
+function WeakSpots({ weakest, onDrill, disabled }: { weakest: GroupStat[]; onDrill: (g: string) => void; disabled: boolean }) {
+  return (
+    <section className="weak">
+      <b>Practice next:</b>
+      {weakest.map((g) => (
+        <button key={g.name} onClick={() => onDrill(g.name)} disabled={disabled} title={g.top_mistakes.join(', ')}>
+          {g.name} <span className={'pct ' + band(g.accuracy)}>{g.accuracy}%</span>
+        </button>
+      ))}
+      <small>Click one for a fresh line packed with that sound.</small>
+    </section>
+  )
+}
 
-          <section>
-            <h2>Intonation</h2>
-            <PitchCanvas curves={result.pitch} />
-            <p>{result.intonation_note}</p>
-            <div className="buttons">
-              <button onClick={() => new Audio(result.ref_audio).play()}>▶ Native</button>
-              <button onClick={() => new Audio(result.user_audio).play()}>▶ You</button>
-            </div>
-          </section>
+function Meter({ level, clipped }: { level: Level; clipped: boolean }) {
+  const db = 20 * Math.log10(level.rms + 1e-9)
+  const pct = Math.max(0, Math.min(100, ((db + 60) / 60) * 100))
+  const msg = clipped ? 'Clipping! Move back a little or lower mic gain.' : db < -45 ? 'Too quiet: speak up or move closer.' : 'Level OK'
+  return (
+    <span className="meter">
+      <span className="bar"><span style={{ width: pct + '%', background: clipped ? '#d22' : pct > 25 ? '#2a2' : '#db0' }} /></span>
+      <small className={clipped ? 'error' : ''}>{msg}</small>
+    </span>
+  )
+}
 
-          {result.connected.length > 0 && (
-            <section>
-              <h2>Connected speech</h2>
-              <ul>{result.connected.map((c, i) => <li key={i}><b>{c.kind}</b> ({c.words}): {c.note}</li>)}</ul>
-            </section>
-          )}
-        </>
+function Results({ result, selected, onSelect }: { result: Result; selected: Word | null; onSelect: (w: Word) => void }) {
+  const q = result.audio_quality
+  return (
+    <>
+      {(q.clipped || q.too_quiet) && (
+        <p className="error">⚠ {q.clipped ? 'Your recording clipped (too loud), so some sounds may be graded wrong.' : 'Your recording was very quiet, so scores may be unreliable.'} Fix the mic level and try again.</p>
       )}
+      <section className="scores">
+        {(['overall', 'phonemes', 'stress', 'intonation'] as const).map((k) => (
+          <div key={k} className={'score ' + band(result.scores[k])}>
+            <b>{result.scores[k] ?? '–'}</b><span>{k}{k === 'stress' || k === 'intonation' ? ' (approx.)' : ''}</span>
+          </div>
+        ))}
+      </section>
+      <p className="summary">{result.summary}</p>
+
+      <section className="diff">
+        {result.words.map((w, i) => (
+          <button key={i} className={'word ' + w.status + (selected === w ? ' sel' : '')} onClick={() => onSelect(w)}>
+            <span className="spell">{w.text}</span>
+            <span className="syls">
+              {w.syllables.map((s, j) => <span key={j} className={'syl ' + s.status + (s.stressed ? ' stressed' : '')}>{s.ipa}</span>)}
+            </span>
+          </button>
+        ))}
+      </section>
+      <p className="legend"><span className="green">native-like</span> <span className="yellow">slightly off</span> <span className="red">inaccurate</span> · underlined syllable = should be stressed · click a word for details</p>
+
+      {selected && <WordDetail w={selected} r={result} />}
 
       <section>
-        <h2>Progress</h2>
-        {history.length === 0 ? <p>No attempts yet.</p> : (
-          <table>
-            <thead><tr><th>Time</th><th>Sentence</th><th>Overall</th><th>Phonemes</th><th>Stress</th><th>Intonation</th><th>Issues</th></tr></thead>
-            <tbody>{history.slice(-15).reverse().map((h, i) => (
-              <tr key={i}><td>{h.time}</td><td>{h.text}</td><td>{h.overall}</td><td>{h.phonemes}</td><td>{h.stress}</td><td>{h.intonation}</td><td>{h.issues}</td></tr>
-            ))}</tbody>
-          </table>
-        )}
+        <h2>Intonation</h2>
+        <PitchCanvas curves={result.pitch} />
+        <p>{result.intonation_note}</p>
+        <div className="buttons">
+          <button onClick={() => new Audio(result.ref_audio).play()}>▶ Native</button>
+          <button onClick={() => new Audio(result.user_audio).play()}>▶ You</button>
+        </div>
       </section>
-    </div>
+
+      {result.connected.length > 0 && (
+        <section>
+          <h2>Connected speech</h2>
+          <ul>{result.connected.map((c, i) => <li key={i}><b>{c.kind}</b> ({c.words}): {c.note}</li>)}</ul>
+        </section>
+      )}
+    </>
   )
 }
 
@@ -162,7 +230,7 @@ function WordDetail({ w, r }: { w: Word; r: Result }) {
       {bad.length === 0 && w.notes.length === 0 && <p>All sounds in this word were native-like.</p>}
       {bad.map((p, i) => (
         <div key={i} className={'tip ' + p.status}>
-          <b>/{p.p}/</b> → you said {p.heard === null ? <b>nothing (dropped)</b> : p.heard === p.p ? <b>an unclear /{p.p}/</b> : <b>/{p.heard}/</b>}
+          <b>/{p.p}/</b> → you said {p.heard === null ? <b>nothing (dropped)</b> : p.leaning ? <b>/{p.p}/, but drifting toward /{p.leaning}/</b> : p.heard === p.p ? <b>an unclear /{p.p}/</b> : <b>/{p.heard}/</b>}
           <p>{p.tip}</p>
         </div>
       ))}
@@ -171,4 +239,4 @@ function WordDetail({ w, r }: { w: Word; r: Result }) {
   )
 }
 
-const band = (v: number | null) => (v == null ? '' : v >= 85 ? 'green' : v >= 60 ? 'yellow' : 'red')
+export const band = (v: number | null) => (v == null ? '' : v >= 85 ? 'green' : v >= 60 ? 'yellow' : 'red')
