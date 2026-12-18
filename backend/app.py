@@ -1,6 +1,7 @@
-﻿import hashlib
+import hashlib
 import io
 import json
+import random
 import threading
 import time
 import wave
@@ -15,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import analyze
+import ear
 import gen
 import stats
 from sentences import SENTENCES
@@ -52,12 +54,23 @@ def load16k(path):
     return parselmouth.Sound(str(path)).convert_to_mono().resample(analyze.SR).values[0].astype(np.float32)
 
 
-def reference(text):
+def tts(text, speed=1.0):
+    """Piper reference clip. speed < 1 is genuinely slower speech (longer phones), not slowed-down playback."""
     key = hashlib.sha1(text.encode()).hexdigest()[:12]
-    path = AUDIO / f"ref_{key}.wav"
+    path = AUDIO / (f"ref_{key}.wav" if speed == 1.0 else f"ref_{key}_x{speed:g}.wav")
     if not path.exists():
+        from piper_tts.config import SynthesisConfig
         with wave.open(str(path), "wb") as wf:
-            piper_voice().synthesize_wav(text, wf)
+            # Piper's speech length grows slower than length_scale (measured: 1.33 -> ~1.18x), so overshoot:
+            # 0.75x speed -> length_scale 1.5 -> ~1.33x longer speech. Less duration noise keeps the tempo even.
+            ls = 1 + (1 / speed - 1) * 1.5
+            cfg = SynthesisConfig(length_scale=ls, noise_w_scale=0.3) if speed != 1.0 else None
+            piper_voice().synthesize_wav(text, wf, syn_config=cfg)
+    return key, path
+
+
+def reference(text):
+    key, path = tts(text)
     if key not in _ref_cache:
         _ref_cache[key] = analyze.analyze_audio(load16k(path), text)
     return f"/audio/{path.name}", _ref_cache[key]
@@ -65,6 +78,7 @@ def reference(text):
 
 class RefReq(BaseModel):
     text: str
+    speed: float = 1.0
 
 
 @app.get("/api/sentences")
@@ -74,8 +88,10 @@ def sentences():
 
 @app.post("/api/reference")
 def ref(req: RefReq):
-    url, _ = reference(req.text.strip())
-    return {"audio": url}
+    if not 0.5 <= req.speed <= 1.0:
+        raise HTTPException(400, "speed must be between 0.5 and 1.0")
+    _, path = tts(req.text.strip(), req.speed)
+    return {"audio": f"/audio/{path.name}"}
 
 
 
@@ -98,9 +114,72 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str
     except ValueError as e:
         raise HTTPException(400, str(e))
     result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text, "audio_quality": quality}
+    result |= judge(result, focus.strip())
     attempt, sounds = stats.save_attempt(result, mode, focus)
     sync_sheet({"attempt": attempt, "sounds": sounds})
     return result
+
+
+PASS_OVERALL = 85
+
+
+def judge(result, focus):
+    """Mark the drilled sounds, decide pass (every target sound green AND overall >= 85) and schedule the review."""
+    if not focus:
+        return {"focus": "", "passed": None, "next_review_days": None}
+    targets = []
+    for w in result["words"]:
+        ps = [p["p"] for p in w["phones"]]
+        for i, p in enumerate(w["phones"]):
+            p["target"] = stats.is_target(focus, ps, i)
+            if p["target"]:
+                targets.append(p)
+    if not targets:
+        return {"focus": focus, "passed": None, "next_review_days": None}
+    off = [f"/{p['p']}/ in “{w['text']}”" for w in result["words"] for p in w["phones"] if p.get("target") and p["status"] != "green"]
+    passed = not off and result["scores"]["overall"] >= PASS_OVERALL
+    return {"focus": focus, "passed": passed, "targets_off": off,
+            "next_review_days": stats.review_update(result["text"], focus, passed)}
+
+
+@app.get("/api/review")
+def review():
+    return {"due": stats.review_due(), "all": stats.review_all()}
+
+
+@app.get("/api/ear")
+def ear_item(focus: str = ""):
+    group = ear.group_for(focus)
+    if not group:
+        weak = [g["name"] for g in stats.ear_summary() + stats.summary()["weakest"]]
+        group = weak[0] if weak else random.choice(list(ear.PAIRS))
+    item = ear.pick(group)
+    _, path = tts(item["played"] + ".")
+    return item | {"audio": f"/audio/{path.name}"}
+
+
+class EarReq(BaseModel):
+    group: str
+    pair: str
+    played: str
+    picked: str
+
+
+@app.post("/api/ear")
+def ear_answer(req: EarReq):
+    row = stats.save_ear(req.pair, req.group, req.played, req.picked)
+    sync_sheet({"ear": [row]})
+    return row
+
+
+class SwapReq(BaseModel):
+    text: str
+    focus: str = ""
+
+
+@app.post("/api/swaps")
+def swaps(req: SwapReq):
+    return gen.swaps(req.text.strip(), req.focus)
 
 
 @app.get("/api/history")
@@ -110,7 +189,7 @@ def history():
 
 @app.get("/api/stats")
 def get_stats():
-    return stats.summary()
+    return stats.summary() | {"ear": stats.ear_summary()}
 
 
 class GenReq(BaseModel):

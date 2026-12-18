@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { playSegment, startRecording, type Level } from './recorder'
 import PitchCanvas, { type Curves } from './PitchCanvas'
 import Stats, { type GroupStat, type StatsData } from './Stats'
+import { EarQuiz, Review, SwapSay, type ReviewItem } from './Training'
 import './App.css'
 
 type Sentence = { level: number; focus: string; text: string }
-type Phone = { p: string; heard: string | null; status: Status; gop: number; leaning: string | null; tip?: string; stress: number }
+type Phone = { p: string; heard: string | null; status: Status; gop: number; leaning: string | null; tip?: string; stress: number; target?: boolean }
 type Status = 'green' | 'yellow' | 'red'
 type Word = {
   text: string; status: Status; ipa_target: string; ipa_heard: string; notes: string[]
@@ -17,7 +18,9 @@ type Result = {
   summary: string; words: Word[]; connected: { kind: string; words: string; note: string }[]
   pitch: Curves; intonation_note: string; user_audio: string; ref_audio: string
   audio_quality: { clipped: boolean; too_quiet: boolean; level_db: number }
+  focus: string; passed: boolean | null; next_review_days: number | null; targets_off?: string[]
 }
+const STEPS = ['Ear warm-up', 'Listen', 'Slow shadow', 'Shadow', 'Record & compare', 'Swap & Say']
 
 const post = async (url: string, body: BodyInit, json = false) => {
   const r = await fetch(url, { method: 'POST', body, headers: json ? { 'Content-Type': 'application/json' } : {} })
@@ -26,7 +29,9 @@ const post = async (url: string, body: BodyInit, json = false) => {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<'practice' | 'stats'>('practice')
+  const [tab, setTab] = useState<'practice' | 'review' | 'stats'>('practice')
+  const [step, setStep] = useState(0)
+  const [review, setReview] = useState<{ due: ReviewItem[]; all: ReviewItem[] }>({ due: [], all: [] })
   const [sentences, setSentences] = useState<Sentence[]>([])
   const [groups, setGroups] = useState<string[]>([])
   const [stats, setStats] = useState<StatsData | null>(null)
@@ -42,7 +47,10 @@ export default function App() {
   const [selected, setSelected] = useState<Word | null>(null)
   const stopRef = useRef<null | (() => Promise<Blob>)>(null)
 
-  const loadStats = () => fetch('/api/stats').then((r) => r.json()).then(setStats)
+  const loadStats = () => {
+    fetch('/api/stats').then((r) => r.json()).then(setStats)
+    fetch('/api/review').then((r) => r.json()).then(setReview)
+  }
   useEffect(() => {
     fetch('/api/sentences').then((r) => r.json()).then(setSentences)
     fetch('/api/groups').then((r) => r.json()).then(setGroups)
@@ -54,15 +62,19 @@ export default function App() {
     try { await fn() } catch (e) { setError(String((e as Error).message)) } finally { setBusy('') }
   }
 
-  const setLine = (t: string, m = 'preset', focus = '') => { setText(t); setMode({ mode: m, focus }); setResult(null) }
+  // focus (target sound) carries over unless given; a new line starts at Listen (the ear warm-up stays if you're on it)
+  const setLine = (t: string, m = 'preset', focus?: string, toStep?: number) => {
+    setText(t); setMode((old) => ({ mode: m, focus: focus ?? old.focus })); setResult(null)
+    setStep((s) => toStep ?? (s === 0 ? 0 : 1))
+  }
 
   const generate = (group: string) => run('Writing a new line…', async () => {
     const g = await post('/api/generate', JSON.stringify({ group }), true)
     setLine(g.text, 'custom', g.group)
   })
 
-  const playReference = () => run('Generating reference…', async () => {
-    const { audio } = await post('/api/reference', JSON.stringify({ text }), true)
+  const playReference = (speed = 1) => run(speed < 1 ? 'Generating slow voice…' : 'Generating reference…', async () => {
+    const { audio } = await post('/api/reference', JSON.stringify({ text, speed }), true)
     new Audio(audio).play()
   })
 
@@ -100,10 +112,12 @@ export default function App() {
       <h1>Accent Coach <small>General American · strict mode</small></h1>
       <nav className="tabs">
         <button className={tab === 'practice' ? 'on' : ''} onClick={() => setTab('practice')}>Practice</button>
+        <button className={tab === 'review' ? 'on' : ''} onClick={() => setTab('review')}>Review ({review.due.length} due)</button>
         <button className={tab === 'stats' ? 'on' : ''} onClick={() => setTab('stats')}>Stats / Weak spots</button>
       </nav>
 
       {tab === 'stats' && stats && <Stats data={stats} onDrill={(g) => { setTab('practice'); generate(g) }} />}
+      {tab === 'review' && <Review due={review.due} all={review.all} onPractice={(r) => { setTab('practice'); setLine(r.text, 'review', r.focus, 1) }} />}
 
       {tab === 'practice' && <>
         {stats && stats.weakest.length > 0 && <WeakSpots weakest={stats.weakest} onDrill={generate} disabled={!!busy || recording} />}
@@ -125,17 +139,43 @@ export default function App() {
             </select>
             {mode.mode === 'custom' && <span className="tag">custom line · {mode.focus}</span>}
           </div>
-          <textarea value={text} onChange={(e) => setLine(e.target.value, 'own')} rows={2} placeholder="…or type/paste your own sentence" />
-          <div className="buttons">
-            <button onClick={playReference} disabled={!!busy || recording}>▶ Hear native reference</button>
+          <textarea value={text} onChange={(e) => setLine(e.target.value, 'own', undefined, step)} rows={2} placeholder="…or type/paste your own sentence" />
+          <label className="target">Target sound:{' '}
+            <select value={mode.focus} onChange={(e) => setMode({ ...mode, focus: e.target.value })}>
+              <option value="">none (no pass / review)</option>
+              {groups.map((g) => <option key={g} value={g}>{g}</option>)}
+              {mode.focus && !groups.includes(mode.focus) && <option value={mode.focus}>/{mode.focus}/</option>}
+            </select>
+            <small> Pass = every target sound green and overall ≥ 85. Lines with a target go into your review queue.</small>
+          </label>
+        </section>
+
+        <nav className="steps">
+          {STEPS.map((s, i) => <button key={s} className={i === step ? 'on' : i < step ? 'done' : ''} onClick={() => setStep(i)} disabled={recording}>{i + 1}. {s}</button>)}
+        </nav>
+        <section className="stepbody">
+          {step === 0 && <EarQuiz focus={mode.focus} onDone={() => setStep(1)} />}
+          {step >= 1 && step <= 3 && <>
+            <p>{['', 'Listen once to the native speaker. Eyes on the text, notice the target sounds.',
+              'Speak along with this slower voice, quietly, matching every sound and the rhythm.',
+              'Now speak along at full speed. Copy the melody too.'][step]}</p>
+            <div className="buttons">
+              <button onClick={() => playReference(step === 2 ? 0.75 : 1)} disabled={!!busy}>▶ Play {step === 2 ? '0.75×' : '1×'}</button>
+              <button onClick={() => setStep(step + 1)}>Next →</button>
+            </div>
+          </>}
+          {step === 4 && <div className="buttons">
+            <button onClick={() => playReference()} disabled={!!busy || recording}>▶ Hear native</button>
             <button className={recording ? 'rec on' : 'rec'} onClick={toggleRecord} disabled={!!busy}>{recording ? '■ Stop & grade' : '● Record'}</button>
             {recording && <Meter level={level} clipped={clipSeen} />}
-            {busy && <span className="busy">{busy}</span>}
-          </div>
+            {result && !recording && <button onClick={() => setStep(5)}>Next: Swap & Say →</button>}
+          </div>}
+          {step === 5 && <SwapSay text={text} focus={mode.focus} onPick={(t) => setLine(t, 'swap', undefined, 4)} />}
+          {busy && <p className="busy">{busy}</p>}
           {error && <p className="error">{error}</p>}
         </section>
 
-        {result && <Results result={result} selected={selected} onSelect={setSelected} />}
+        {result && step >= 4 && <Results result={result} selected={selected} onSelect={setSelected} />}
       </>}
     </div>
   )
@@ -167,10 +207,26 @@ function Meter({ level, clipped }: { level: Level; clipped: boolean }) {
   )
 }
 
+const WORST = { green: 0, yellow: 1, red: 2 } as const
+
 function Results({ result, selected, onSelect }: { result: Result; selected: Word | null; onSelect: (w: Word) => void }) {
   const q = result.audio_quality
+  const [focusOn, setFocusOn] = useState(false)
+  const focusable = result.passed !== null
+  const focusMode = focusOn && focusable
+  const wordClass = (w: Word) => {
+    if (!focusMode) return w.status
+    const t = w.phones.filter((p) => p.target)
+    return t.length ? t.reduce((a, p) => (WORST[p.status] > WORST[a] ? p.status : a), 'green' as Status) : 'dim'
+  }
   return (
     <>
+      {result.passed !== null && (
+        <p className={'pass ' + (result.passed ? 'green' : 'red')}>
+          {result.passed ? '✅ Passed' : '❌ Not yet'}: {result.passed ? `every ${result.focus} sound was green and overall ≥ 85.` : `needs every ${result.focus} sound green and overall ≥ 85.${result.targets_off?.length ? ' Not green yet: ' + result.targets_off.join(', ') + '.' : ''}`}
+          {result.next_review_days != null && ` This line comes back for review in ${result.next_review_days} day${result.next_review_days > 1 ? 's' : ''}.`}
+        </p>
+      )}
       {(q.clipped || q.too_quiet) && (
         <p className="error">⚠ {q.clipped ? 'Your recording clipped (too loud), so some sounds may be graded wrong.' : 'Your recording was very quiet, so scores may be unreliable.'} Fix the mic level and try again.</p>
       )}
@@ -183,21 +239,24 @@ function Results({ result, selected, onSelect }: { result: Result; selected: Wor
       </section>
       <p className="summary">{result.summary}</p>
 
+      {focusable && <label className="focus"><input type="checkbox" checked={focusOn} onChange={(e) => setFocusOn(e.target.checked)} /> Focus mode: grade only the {result.focus} sounds, gray out the rest</label>}
       <section className="diff">
         {result.words.map((w, i) => (
-          <button key={i} className={'word ' + w.status + (selected === w ? ' sel' : '')} onClick={() => onSelect(w)}>
+          <button key={i} className={'word ' + wordClass(w) + (selected === w ? ' sel' : '')} onClick={() => onSelect(w)}>
             <span className="spell">{w.text}</span>
             <span className="syls">
-              {w.syllables.map((s, j) => <span key={j} className={'syl ' + s.status + (s.stressed ? ' stressed' : '')}>{s.ipa}</span>)}
+              {focusMode
+                ? w.phones.map((p, j) => <span key={j} className={'syl ' + (p.target ? p.status : 'dim')}>{p.p}</span>)
+                : w.syllables.map((s, j) => <span key={j} className={'syl ' + s.status + (s.stressed ? ' stressed' : '')}>{s.ipa}</span>)}
             </span>
           </button>
         ))}
       </section>
       <p className="legend"><span className="green">native-like</span> <span className="yellow">slightly off</span> <span className="red">inaccurate</span> · underlined syllable = should be stressed · click a word for details</p>
 
-      {selected && <WordDetail w={selected} r={result} />}
+      {selected && <WordDetail w={selected} r={result} onlyTargets={focusMode} />}
 
-      <section>
+      {!focusMode && <><section>
         <h2>Intonation</h2>
         <PitchCanvas curves={result.pitch} />
         <p>{result.intonation_note}</p>
@@ -212,13 +271,13 @@ function Results({ result, selected, onSelect }: { result: Result; selected: Wor
           <h2>Connected speech</h2>
           <ul>{result.connected.map((c, i) => <li key={i}><b>{c.kind}</b> ({c.words}): {c.note}</li>)}</ul>
         </section>
-      )}
+      )}</>}
     </>
   )
 }
 
-function WordDetail({ w, r }: { w: Word; r: Result }) {
-  const bad = w.phones.filter((p) => p.status !== 'green')
+function WordDetail({ w, r, onlyTargets }: { w: Word; r: Result; onlyTargets: boolean }) {
+  const bad = w.phones.filter((p) => p.status !== 'green' && (!onlyTargets || p.target))
   return (
     <section className="detail">
       <h2>“{w.text}”</h2>

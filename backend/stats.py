@@ -1,4 +1,4 @@
-"""SQLite attempt history + per-sound stats, grouped into Thai-speaker problem areas."""
+﻿"""SQLite attempt history + per-sound stats, grouped into Thai-speaker problem areas."""
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -54,6 +54,9 @@ def conn():
                     overall INT, phonemes INT, stress INT, intonation INT, focus TEXT, missed TEXT, user_audio TEXT);
                 CREATE TABLE IF NOT EXISTS sounds (id INTEGER PRIMARY KEY, attempt_id INT, time TEXT, word TEXT,
                     target TEXT, heard TEXT, result TEXT, position TEXT, grp TEXT, status TEXT);
+                CREATE TABLE IF NOT EXISTS ear (id INTEGER PRIMARY KEY, time TEXT, pair TEXT, grp TEXT,
+                    played TEXT, picked TEXT, correct INT);
+                CREATE TABLE IF NOT EXISTS review (text TEXT PRIMARY KEY, focus TEXT, step INT, due TEXT, last TEXT);
             """)
             yield c
     finally:
@@ -130,3 +133,66 @@ def summary():
     phones = sorted((describe(p, rs) for p, rs in by_phone.items() if len(rs) >= 5), key=lambda x: x["accuracy"])
     weakest = [g for g in groups if g["n"] >= 8][:3]
     return {"groups": groups, "phones": phones[:15], "weakest": weakest, "daily": daily}
+
+
+def is_target(focus, phones, i):
+    """Is phone i of a word one of the sounds this line is drilling? focus = a GROUPS name or one IPA phone."""
+    if focus in GROUPS:
+        return focus in groups_of(phones[i], position(phones, i))
+    return phones[i] == focus
+
+
+# ---- ear training (minimal pairs) ----
+
+def save_ear(pair, group, played, picked, when=None):
+    row = {"time": when or time.strftime("%Y-%m-%d %H:%M:%S"), "pair": pair, "played": played, "picked": picked,
+           "correct": played == picked}
+    with conn() as c:
+        c.execute("INSERT INTO ear (time, pair, grp, played, picked, correct) VALUES (?,?,?,?,?,?)",
+                  (row["time"], pair, group, played, picked, int(row["correct"])))
+    return row
+
+
+def ear_summary():
+    with conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT grp, pair, played, picked, correct FROM ear ORDER BY id")]
+    by = defaultdict(list)
+    for r in rows:
+        by[r["grp"]].append(r)
+    out = []
+    for g, rs in by.items():
+        recent = rs[-30:]
+        misses = Counter(f"heard {r['played']} as {r['picked']}" for r in recent if not r["correct"])
+        out.append({"name": g, "n": len(rs), "accuracy": round(100 * sum(r["correct"] for r in recent) / len(recent)),
+                    "confusions": [f"{k} ({v}×)" for k, v in misses.most_common(3)]})
+    return sorted(out, key=lambda x: x["accuracy"])
+
+
+# ---- spaced repetition ----
+
+INTERVALS = [1, 3, 7, 14, 30]  # days; a pass moves one step up, a miss goes back to the first step
+
+
+def review_update(text, focus, passed, now=None):
+    """Schedule the line's next review. Returns days until it is due again."""
+    now = now or time.time()
+    stamp = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    with conn() as c:
+        row = c.execute("SELECT step, due FROM review WHERE text = ?", (text,)).fetchone()
+        if row and passed and row["due"] > stamp(now):
+            return None  # passed again before it was due: keep the schedule
+        step = 0 if not row or not passed else min(row["step"] + 1, len(INTERVALS) - 1)
+        c.execute("INSERT OR REPLACE INTO review (text, focus, step, due, last) VALUES (?,?,?,?,?)",
+                  (text, focus, step, stamp(now + INTERVALS[step] * 86400), stamp(now)))
+    return INTERVALS[step]
+
+
+def review_due(now=None):
+    now = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now or time.time()))
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT text, focus, step, due, last FROM review WHERE due <= ? ORDER BY due", (now,))]
+
+
+def review_all():
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT text, focus, step, due, last FROM review ORDER BY due")]

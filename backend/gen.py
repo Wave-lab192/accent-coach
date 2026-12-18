@@ -114,3 +114,33 @@ def generate(group, n_candidates=150, seed=None):
             best = (sc, s, positions, count)
     _recent[:] = (_recent + [best[1]])[-30:]
     return {"text": best[1], "group": group, "positions": best[2], "count": best[3]}
+
+
+BANK = [OBJECTS, SURFACES, ROOMS, ANIMALS, ADJS, NAMES, PLACES, TIMES]
+
+
+def swaps(text, group, n=4, rng=random):
+    """Swap & Say: copies of the line with one word-bank word replaced by another from the same list,
+    preferring words that also exercise the target sound. Empty if the line has no word-bank words."""
+    words = text.split()
+    out = []
+    for i, raw in enumerate(words):
+        core = raw.strip(".,?!")
+        base = core[:-2] if core.endswith("'s") else core
+        pool = next((b for b in BANK if base.lower() in (x.lower() for x in b)), None)
+        if not pool:
+            continue
+        cands = [x for x in pool if x.lower() != base.lower()]
+        if group:
+            rng.shuffle(cands)
+            cands.sort(key=lambda x: -len(hits(_phones([x])[0], group)))
+        for new in cands[:2]:
+            new = new[0].upper() + new[1:] if base[0].isupper() else new
+            w = words.copy()
+            w[i] = raw.replace(base, new, 1)
+            if i and w[i - 1].lower() in ("a", "an"):  # keep a/an right
+                art = "an" if new[0].lower() in "aeiou" else "a"
+                w[i - 1] = art.capitalize() if w[i - 1][0].isupper() else art
+            out.append({"text": " ".join(w), "old": base, "new": new})
+    rng.shuffle(out)
+    return out[:n]

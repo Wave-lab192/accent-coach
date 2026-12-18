@@ -5,7 +5,10 @@ export type GroupStat = {
   name: string; n: number; accuracy: number; top_mistakes: string[]; problem_words: string[]
   trend: { day: string; accuracy: number; n: number }[]
 }
-export type StatsData = { groups: GroupStat[]; phones: GroupStat[]; weakest: GroupStat[]; daily: { day: string; overall: number; n: number }[] }
+export type StatsData = {
+  groups: GroupStat[]; phones: GroupStat[]; weakest: GroupStat[]; daily: { day: string; overall: number; n: number }[]
+  ear: { name: string; n: number; accuracy: number; confusions: string[] }[]
+}
 type Attempt = { time: string; mode: string; text: string; overall: number; phonemes: number; stress: number | null; intonation: number | null; missed: string }
 
 export default function Stats({ data, onDrill }: { data: StatsData; onDrill: (group: string) => void }) {
@@ -29,6 +32,16 @@ export default function Stats({ data, onDrill }: { data: StatsData; onDrill: (gr
           ))}
         </div>
       </section>
+
+      {data.ear.length > 0 && <section>
+        <h2>Listening (ear warm-up) <small>(last 30 answers per group; separate from speaking)</small></h2>
+        <table>
+          <thead><tr><th>Group</th><th>Heard right</th><th>Answers</th><th>Confusions</th></tr></thead>
+          <tbody>{data.ear.map((e) => (
+            <tr key={e.name}><td>{e.name}</td><td className={band(e.accuracy)}>{e.accuracy}%</td><td>{e.n}</td><td>{e.confusions.join(', ')}</td></tr>
+          ))}</tbody>
+        </table>
+      </section>}
 
       <section>
         <h2>Lowest-scoring single sounds</h2>
