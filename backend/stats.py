@@ -1,0 +1,129 @@
+"""SQLite attempt history + per-sound stats, grouped into Thai-speaker problem areas."""
+import sqlite3
+import time
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from pathlib import Path
+
+DB = Path(__file__).parent / "data" / "coach.db"
+
+GROUPS = {  # display name -> target phones (None = defined by position)
+    "L / R": {"l", "ɹ"},
+    "TH": {"θ", "ð"},
+    "V / W": {"v", "w"},
+    "S / Z / SH / CH": {"s", "z", "ʃ", "ʒ", "tʃ", "dʒ"},
+    "Long vs short vowels": {"iː", "ɪ", "uː", "ʊ"},
+    "Open vowels (a / e / u)": {"æ", "ɛ", "ʌ", "ɑː"},
+    "Final consonants": None,
+    "Consonant clusters": None,
+}
+VOWELS = set("aeiouɪʊɛæɑɔʌəɚɜɐᵻɒ")
+
+
+def is_vowel(p):
+    return p[0] in VOWELS
+
+
+def position(phones, i):
+    """start / middle / end of the word, or cluster when a consonant touches another consonant."""
+    p = phones[i]
+    if not is_vowel(p) and any(0 <= j < len(phones) and not is_vowel(phones[j]) for j in (i - 1, i + 1)):
+        return "cluster"
+    return "start" if i == 0 else "end" if i == len(phones) - 1 else "middle"
+
+
+def groups_of(target, pos):
+    out = [g for g, ph in GROUPS.items() if ph and target in ph]
+    if not is_vowel(target) and pos == "end":
+        out.append("Final consonants")
+    if pos == "cluster":
+        out.append("Consonant clusters")
+    return out or ["Other"]
+
+
+@contextmanager
+def conn():
+    """Open, commit on success, always close (an unclosed handle keeps the DB file locked on Windows)."""
+    DB.parent.mkdir(exist_ok=True)
+    c = sqlite3.connect(DB)
+    c.row_factory = sqlite3.Row
+    try:
+        with c:
+            c.executescript("""
+                CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, time TEXT, mode TEXT, text TEXT,
+                    overall INT, phonemes INT, stress INT, intonation INT, focus TEXT, missed TEXT, user_audio TEXT);
+                CREATE TABLE IF NOT EXISTS sounds (id INTEGER PRIMARY KEY, attempt_id INT, time TEXT, word TEXT,
+                    target TEXT, heard TEXT, result TEXT, position TEXT, grp TEXT, status TEXT);
+            """)
+            yield c
+    finally:
+        c.close()
+
+
+def save_attempt(result, mode="preset", focus="", when=None):
+    """Store one graded attempt. Returns (attempt row, sound rows) as dicts for the Sheets sync."""
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    sounds, missed = [], []
+    for w in result["words"]:
+        ps = [p["p"] for p in w["phones"]]
+        for i, p in enumerate(w["phones"]):
+            pos = position(ps, i)
+            res = {"green": "correct", "yellow": "weak"}.get(p["status"]) or ("dropped" if p["heard"] is None else "swapped")
+            heard = f"leaning {p['leaning']}" if p.get("leaning") else p["heard"] or ""
+            sounds.append({"time": when, "word": w["text"], "target": p["p"], "heard": heard, "result": res,
+                           "position": pos, "group": groups_of(p["p"], pos)[0], "status": p["status"]})
+            if res == "swapped":
+                missed.append(f"{p['p']}→{p['heard']} in \"{w['text']}\"")
+            elif res == "dropped":
+                missed.append(f"{p['p']} dropped in \"{w['text']}\"")
+            elif res == "weak":
+                missed.append(f"{p['p']} {heard or 'unclear'} in \"{w['text']}\"")
+    s = result["scores"]
+    row = {"time": when, "mode": mode, "text": result["text"], "overall": s["overall"], "phonemes": s["phonemes"],
+           "stress": s["stress"], "intonation": s["intonation"], "focus": focus, "missed": "; ".join(missed)}
+    with conn() as c:
+        aid = c.execute("INSERT INTO attempts (time, mode, text, overall, phonemes, stress, intonation, focus, missed, user_audio)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?)", (*row.values(), result.get("user_audio", ""))).lastrowid
+        c.executemany("INSERT INTO sounds (attempt_id, time, word, target, heard, result, position, grp, status) VALUES (?,?,?,?,?,?,?,?,?)",
+                      [(aid, *x.values()) for x in sounds])
+    row["attempt_id"] = aid
+    for x in sounds:
+        x["attempt_id"] = aid
+    return row, sounds
+
+
+def history(limit=30):
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM attempts ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+SCORE = {"correct": 1.0, "weak": 0.5, "swapped": 0.0, "dropped": 0.0}
+RECENT = 60  # accuracy uses each group's most recent N sounds, so improvement shows up
+
+
+def summary():
+    with conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT time, word, target, heard, result, position FROM sounds ORDER BY id")]
+        daily = [dict(r) for r in c.execute("SELECT substr(time,1,10) day, round(avg(overall)) overall, count(*) n FROM attempts GROUP BY day ORDER BY day")]
+    by_group, by_phone = defaultdict(list), defaultdict(list)
+    for r in rows:
+        for g in groups_of(r["target"], r["position"]):
+            by_group[g].append(r)
+        by_phone[r["target"]].append(r)
+
+    def describe(name, rs):
+        recent = rs[-RECENT:]
+        mistakes = Counter(f"{r['target']}→{r['heard'] or 'dropped'}" for r in recent if r["result"] in ("swapped", "dropped"))
+        words = Counter(r["word"].lower() for r in recent if r["result"] != "correct")
+        days = defaultdict(list)
+        for r in rs:
+            days[r["time"][:10]].append(SCORE[r["result"]])
+        return {"name": name, "n": len(rs), "accuracy": round(100 * sum(SCORE[r["result"]] for r in recent) / len(recent)),
+                "top_mistakes": [f"{k} ({v}×)" for k, v in mistakes.most_common(3)],
+                "problem_words": [k for k, _ in words.most_common(5)],
+                "trend": [{"day": d, "accuracy": round(100 * sum(v) / len(v)), "n": len(v)} for d, v in sorted(days.items())]}
+
+    groups = sorted((describe(g, rs) for g, rs in by_group.items() if g != "Other"), key=lambda x: x["accuracy"])
+    phones = sorted((describe(p, rs) for p, rs in by_phone.items() if len(rs) >= 5), key=lambda x: x["accuracy"])
+    weakest = [g for g in groups if g["n"] >= 8][:3]
+    return {"groups": groups, "phones": phones[:15], "weakest": weakest, "daily": daily}
