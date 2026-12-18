@@ -1,3 +1,59 @@
 ﻿# Accent Coach
 
-Local English pronunciation coach (General American).
+A fully local English pronunciation coach for General American, tuned for Thai speakers.
+It listens to your recording and grades the actual sounds, not just the words.
+
+## What it does
+
+- **Phonemes**: a wav2vec2 phoneme model (`facebook/wav2vec2-lv-60-espeak-cv-ft`, runs on your GPU) is force-aligned
+  to the target sentence. Each sound gets a confidence score, and a free decode says what you said instead
+  (e.g. `/θ/ → /t/`, or a dropped final consonant).
+- **Stress and timing (approximate)**: compares duration, loudness and pitch of each syllable to find the stressed one,
+  and compares syllable lengths with the native reference.
+- **Intonation**: Praat (parselmouth) pitch tracks for you and the reference, time-aligned by phoneme and drawn on one chart.
+- **Connected speech**: notes linking, flap T and elision for the sentence (flaps and dropped t/d in those spots aren't counted as errors).
+- **Native reference**: Piper TTS (`en_US-lessac-medium`), generated locally.
+- **Feedback**: words and syllables colored green / yellow / red; click a word for target vs. what you said, a plain-English
+  mouth tip, and buttons that replay just that word from your recording and from the reference.
+- **History**: every attempt goes to `backend/data/history.csv`, and optionally to a Google Sheet.
+
+## Run it (Windows)
+
+```powershell
+.\start.ps1
+```
+
+Then open http://localhost:5173. The first run downloads the phoneme model (~1.3 GB) and the voice (~60 MB).
+
+First-time setup, if you're on a new machine: install Python 3.12, Node 20+, and eSpeak NG
+(`winget install eSpeak-NG.eSpeak-NG`), then:
+
+```powershell
+cd backend; py -3.12 -m venv .venv; .venv\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu126; .venv\Scripts\pip install -r requirements.txt; cd ..
+cd frontend; npm install; cd ..
+```
+
+## Google Sheets sync (optional)
+
+1. Create a new Google Sheet. Open **Extensions → Apps Script**.
+2. Replace the code with the contents of `sheets/Code.gs` and save.
+3. **Deploy → New deployment → Web app**. Execute as: *Me*. Who has access: *Anyone*. Deploy and authorize.
+4. Copy the web-app URL (ends in `/exec`) into a new file `backend/sheets_url.txt`.
+
+Each graded attempt is then appended to the sheet's "Attempts" tab. The local CSV is always written first.
+
+## Self-test
+
+```powershell
+backend\.venv\Scripts\python backend\selftest.py
+```
+
+Grades a native TTS clip (must score 85+ and be mostly green) and TTS clips with deliberate Thai-style errors (must be flagged red and score under 60).
+
+`backend\.venv\Scripts\python backend\stresstest.py` checks that words spoken with the stress on the wrong syllable are caught.
+
+## Limits
+
+- Stress detection is approximate; trust phoneme results more.
+- Scores come from a model trained on many accents, so it can be harsh on unusual voices. Use the replay buttons to judge by ear.
+- US English only for now. A UK version needs an `en-gb` espeak backend and a UK Piper voice (see `ACCENT` in `analyze.py` and `VOICE` in `app.py`).

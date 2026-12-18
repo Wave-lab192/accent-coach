@@ -1,0 +1,10 @@
+transformers
+fastapi
+uvicorn[standard]
+python-multipart
+praat-parselmouth
+phonemizer
+soundfile
+numpy
+requests
+piper-tts
