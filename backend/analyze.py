@@ -78,6 +78,7 @@ CONFUSE = {k: v.split() for k, v in CONFUSE.items()}
 # both, so strictness comes from the rival check: native speech rarely gives the confusable sound >25% (ɛ/æ and s/z left out: the reference voice itself blurs them).
 G_OK = 0.5
 RIVAL_YELLOW = 0.25
+SLIP_GOP = 0.7  # see grade(): decoder disagreed but the aligner found the target clearly
 
 
 def is_vowel(tok):
@@ -236,10 +237,14 @@ def clean_audio(wav):
     rms = np.sqrt(np.convolve(wav ** 2, np.ones(hop) / hop, mode="same"))[::hop]
     speech = np.nonzero(rms > max(rms.max() * 0.06, 0.003))[0]  # ~ -24 dB below the loudest part
     if len(speech):
-        a, b = max(speech[0] * hop - int(0.15 * SR), 0), min((speech[-1] + 1) * hop + int(0.2 * SR), len(wav))
-        wav = wav[a:b]
+        # keep exactly 0.15 s before and 0.2 s after speech (zero-padded if the take started/ended abruptly),
+        # so every take gives the model the same context however early you started talking
+        a, b = speech[0] * hop - int(0.15 * SR), (speech[-1] + 1) * hop + int(0.2 * SR)
+        wav = np.concatenate([np.zeros(max(-a, 0), np.float32), wav[max(a, 0):b], np.zeros(max(b - len(wav), 0), np.float32)])
     level_db = 20 * np.log10(np.sqrt(np.mean(wav ** 2)) + 1e-9)
-    wav = (wav * (0.1 / (np.sqrt(np.mean(wav ** 2)) + 1e-9))).clip(-1, 1).astype(np.float32)  # RMS -20 dBFS
+    # aim for RMS -20 dBFS, but never push peaks past 0.95 (scaling must not create clipping)
+    gain = min(0.1 / (np.sqrt(np.mean(wav ** 2)) + 1e-9), 0.95 / (np.abs(wav).max() + 1e-9))
+    wav = (wav * gain).astype(np.float32)
     return wav, {"clipped": clipped, "too_quiet": peak < 0.05, "level_db": round(float(level_db), 1)}
 
 
@@ -359,7 +364,9 @@ def grade(user, ref, text):
             else:
                 # wrong sound or dropped. If the aligner still found clear evidence of the target, the free decode
                 # probably slipped (it does on native audio too), so call it "unclear" instead of wrong.
-                ph["status"] = "yellow" if ph["gop"] >= 0.7 else "red"
+                # Never forgive the Thai-speaker habits themselves: a dropped final consonant or a classic swap.
+                habit = (h is None and final) or h in CONFUSE.get(p, ())
+                ph["status"] = "yellow" if ph["gop"] >= SLIP_GOP and not habit else "red"
             ph["leaning"] = ph["rival_p"] if ph["status"] == "yellow" and leaning else None
             if ph["leaning"]:
                 ph["tip"] = f"Close, but it drifted toward /{ph['rival_p']}/. " + tip_for(p, ph["rival_p"])

@@ -104,7 +104,10 @@ RECENT = 60  # accuracy uses each group's most recent N sounds, so improvement s
 def summary():
     with conn() as c:
         rows = [dict(r) for r in c.execute("SELECT time, word, target, heard, result, position FROM sounds ORDER BY id")]
-        daily = [dict(r) for r in c.execute("SELECT substr(time,1,10) day, round(avg(overall)) overall, count(*) n FROM attempts GROUP BY day ORDER BY day")]
+        att = [dict(r) for r in c.execute("SELECT time, overall FROM attempts ORDER BY id")]
+    size = max(5, -(-len(att) // 12))  # overall trend in up to 12 chunks of attempts
+    daily = [{"day": f"{a[0]['time'][5:16]} → {a[-1]['time'][11:16]}", "overall": round(sum(x["overall"] for x in a) / len(a)), "n": len(a)}
+             for a in (att[i:i + size] for i in range(0, len(att), size))]
     by_group, by_phone = defaultdict(list), defaultdict(list)
     for r in rows:
         for g in groups_of(r["target"], r["position"]):
@@ -115,13 +118,13 @@ def summary():
         recent = rs[-RECENT:]
         mistakes = Counter(f"{r['target']}→{r['heard'] or 'dropped'}" for r in recent if r["result"] in ("swapped", "dropped"))
         words = Counter(r["word"].lower() for r in recent if r["result"] != "correct")
-        days = defaultdict(list)
-        for r in rs:
-            days[r["time"][:10]].append(SCORE[r["result"]])
+        # trend: up to 8 equal chunks of your tries in order (so it shows progress within one day too)
+        size = max(10, -(-len(rs) // 8))
+        chunks = [rs[i:i + size] for i in range(0, len(rs), size)]
         return {"name": name, "n": len(rs), "accuracy": round(100 * sum(SCORE[r["result"]] for r in recent) / len(recent)),
                 "top_mistakes": [f"{k} ({v}×)" for k, v in mistakes.most_common(3)],
                 "problem_words": [k for k, _ in words.most_common(5)],
-                "trend": [{"day": d, "accuracy": round(100 * sum(v) / len(v)), "n": len(v)} for d, v in sorted(days.items())]}
+                "trend": [{"day": f"{c[0]['time'][5:16]} → {c[-1]['time'][11:16]}", "accuracy": round(100 * sum(SCORE[r["result"]] for r in c) / len(c)), "n": len(c)} for c in chunks]}
 
     groups = sorted((describe(g, rs) for g, rs in by_group.items() if g != "Other"), key=lambda x: x["accuracy"])
     phones = sorted((describe(p, rs) for p, rs in by_phone.items() if len(rs) >= 5), key=lambda x: x["accuracy"])

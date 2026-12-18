@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { band } from './App'
 
 export type GroupStat = {
@@ -20,7 +20,7 @@ export default function Stats({ data, onDrill }: { data: StatsData; onDrill: (gr
           {data.groups.map((g) => (
             <div key={g.name} className="group">
               <div className="ghead"><b>{g.name}</b><span className={'pct ' + band(g.accuracy)}>{g.accuracy}%</span></div>
-              <Spark points={g.trend.map((t) => t.accuracy)} />
+              <Spark points={g.trend.map((t) => t.accuracy)} labels={g.trend.map((t) => `${t.day}: ${t.accuracy}% (${t.n} sounds)`)} />
               <small>{g.n} sounds practiced</small>
               {g.top_mistakes.length > 0 && <small>Mistakes: {g.top_mistakes.join(', ')}</small>}
               {g.problem_words.length > 0 && <small>Words: {g.problem_words.join(', ')}</small>}
@@ -37,7 +37,7 @@ export default function Stats({ data, onDrill }: { data: StatsData; onDrill: (gr
           <tbody>{data.phones.map((p) => (
             <tr key={p.name}>
               <td><code>/{p.name}/</code></td><td className={band(p.accuracy)}>{p.accuracy}%</td><td>{p.n}</td>
-              <td>{p.top_mistakes.join(', ')}</td><td><Spark points={p.trend.map((t) => t.accuracy)} small /></td>
+              <td>{p.top_mistakes.join(', ')}</td><td><Spark points={p.trend.map((t) => t.accuracy)} labels={p.trend.map((t) => `${t.day}: ${t.accuracy}%`)} small /></td>
               <td><button onClick={() => onDrill(p.name)}>Drill</button></td>
             </tr>
           ))}</tbody>
@@ -45,7 +45,7 @@ export default function Stats({ data, onDrill }: { data: StatsData; onDrill: (gr
       </section>
 
       <section>
-        <h2>Daily average score</h2>
+        <h2>Overall score over time <small>(averaged over groups of takes, oldest → newest; hover a dot)</small></h2>
         <Spark points={data.daily.map((d) => d.overall)} labels={data.daily.map((d) => `${d.day}: ${d.overall} (${d.n} takes)`)} />
       </section>
 
@@ -63,10 +63,10 @@ export default function Stats({ data, onDrill }: { data: StatsData; onDrill: (gr
   )
 }
 
-// Tiny SVG line chart (0-100 scale). One point per day.
+// Tiny SVG line chart (0-100 scale), oldest -> newest.
 function Spark({ points, small, labels }: { points: number[]; small?: boolean; labels?: string[] }) {
   const W = small ? 90 : 260, H = small ? 24 : 60
-  if (points.length < 2) return <small className="muted">{points.length ? `${points[0]}% (need 2+ days for a trend)` : ''}</small>
+  if (points.length < 2) return <small className="muted">{points.length ? `${points[0]}% (trend appears after more tries)` : ''}</small>
   const x = (i: number) => (i / (points.length - 1)) * (W - 6) + 3
   const y = (v: number) => H - 3 - (v / 100) * (H - 6)
   return (
