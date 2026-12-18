@@ -26,6 +26,14 @@ It listens to your recording and grades the actual sounds, not just the words.
 - **Custom lines**: "Generate custom line" fills sentence templates from a word bank so the target sound lands at the
   start, middle and end of words and in clusters, then checks the result with the same phoneme pipeline the grader uses.
 - **Google Sheet sync** (optional): each attempt and its sounds are appended to a Google Sheet.
+- **Training steps** on the Practice tab: 1. Ear warm-up (6 minimal pairs for the target sound, e.g. light/right;
+  listening accuracy is tracked apart from speaking) → 2. Listen at 1× → 3. Slow shadow (Piper re-synthesizes the line
+  genuinely slower, ~0.75×, not slowed-down playback) → 4. Shadow at 1× → 5. Record & compare → 6. Swap & Say (the same
+  line with one word swapped for another that drills the sound, or your own sentence; then record it).
+- **Target sound and pass**: pick a target sound group for the line. Pass = every target sound green AND overall ≥ 85.
+  **Focus mode** grays out everything except the target sounds.
+- **Today's review**: every line practiced with a target comes back after 1, 3, 7, 14, 30 days (a pass on a due line
+  moves it up a step, any miss sends it back to 1 day). The Review tab lists what is due.
 
 ## Run it (Windows)
 
@@ -68,6 +76,8 @@ backend\.venv\Scripts\python backend\selftest.py
 Grades a native TTS clip (must score 85+ and be mostly green) and TTS clips with deliberate Thai-style errors (must be flagged red and score under 60).
 
 `backend\.venv\Scripts\python backend\stresstest.py` checks that words spoken with the stress on the wrong syllable are caught.
+
+`cd backend; .venv\Scripts\python test_training.py` checks the review schedule, target marking, swaps and ear pairs.
 
 `backend\.venv\Scripts\python backend\calibrate.py` re-grades every saved attempt with the current scoring and prints
 how consistent the scores are per sentence, to tune thresholds on real recordings.
