@@ -31,9 +31,12 @@ for i, (target, said, expect) in enumerate(CASES):
     print(f"  errors: {bad['scores']}  issues={bad['issues']}")
     for w in bad["words"]:
         print(f"    {w['text']:8} {w['status']:6} /{w['ipa_target']}/ heard /{w['ipa_heard']}/ stress_ok={w['stress_ok']} {w['notes']}")
-    if green < 0.85:
+    if green < 0.85 or native["scores"]["overall"] < 85:
         fails += 1
-        print("  FAIL: native clip not mostly green")
+        print("  FAIL: native clip not mostly green / overall < 85")
+    if expect and bad["scores"]["overall"] >= 60:
+        fails += 1
+        print("  FAIL: error clip overall not in the red band (< 60)")
     for word, phone in expect.items():
         w = next(w for w in bad["words"] if w["text"].lower() == word)
         st = next(p["status"] for p in w["phones"] if p["p"] == phone)

@@ -35,7 +35,7 @@ OK_VARIANTS = {
     ("t", "ɾ"), ("d", "ɾ"), ("ɾ", "t"), ("ɾ", "d"),
     ("ə", "ɪ"), ("ə", "ᵻ"), ("ə", "ɐ"), ("ə", "ʌ"), ("ɪ", "ə"), ("ɪ", "ᵻ"), ("ᵻ", "ɪ"), ("ᵻ", "ə"),
     ("ɐ", "ə"), ("ɐ", "ʌ"), ("ʌ", "ɐ"), ("ɚ", "ɜː"), ("ɜː", "ɚ"), ("i", "iː"), ("i", "ɪ"),
-    ("ɑː", "ɔː"), ("ɔː", "ɑː"), ("ɑː", "ɑ"),
+    ("ɑː", "ɔː"), ("ɔː", "ɑː"), ("ɑː", "ɑ"), ("ə", "ɚ"), ("ɚ", "ə"),
 }
 
 G_OK = 0.5  # mean posterior of the target phone above which it counts as native-like
@@ -216,7 +216,8 @@ def analyze_audio(wav, text):
         ph["heard"] = h
     k = 0
     for w in words:
-        w["inserted"] = [x for i in range(k + 1, k + len(w["phones"])) for x in ins[i]]
+        # only inserted vowels (cluster-breaking epenthesis); stray consonants are mostly decoder noise
+        w["inserted"] = [x for i in range(k + 1, k + len(w["phones"])) for x in ins[i] if is_vowel(x)]
         k += len(w["phones"])
     return {"words": words, "pitch_t": t, "pitch_st": st}
 
@@ -304,8 +305,12 @@ def grade(user, ref, text):
         w["stress_ok"] = None
         if len(syl) >= 2 and any(s["stressed"] for s in w["syllables"]):
             ph = w["phones"]
-            dur = [ph[v]["end"] - ph[v]["start"] for v in nuclei]
-            prom = zscore(dur) + zscore([ph[v]["energy"] for v in nuclei]) + zscore([ph[v]["pitch"] for v in nuclei])
+            # cap durations (pauses inflate them) and discount sentence-final lengthening
+            dur = [min(ph[v]["end"] - ph[v]["start"], 0.25) for v in nuclei]
+            if w is words[-1]:
+                dur[-1] *= 0.7
+            # pitch weighted lower: the pitch peak often lands just before/after the stressed vowel
+            prom = zscore(dur) + zscore([ph[v]["energy"] for v in nuclei]) + 0.5 * zscore([ph[v]["pitch"] for v in nuclei])
             target = next(k for k, s in enumerate(w["syllables"]) if s["stressed"])
             got = int(np.argmax(prom))
             spread = prom.max() - np.sort(prom)[-2]
@@ -313,7 +318,7 @@ def grade(user, ref, text):
                 w["stress_ok"] = False
                 w["notes"].append(f"Stress misplaced: you stressed syllable {got + 1} ('{w['syllables'][got]['ipa']}'), but it should be syllable {target + 1} ('{w['syllables'][target]['ipa']}'). {FLAT_STRESS_TIP}")
                 issues.append(f"stress in '{w['text']}'")
-            elif spread < 0.8:
+            elif spread < 0.5:
                 w["stress_ok"] = False
                 w["notes"].append(f"Stress too flat: syllable {target + 1} should stand out more. {FLAT_STRESS_TIP}")
                 issues.append(f"flat stress in '{w['text']}'")
@@ -339,14 +344,17 @@ def grade(user, ref, text):
         w["start"], w["end"] = max(w["phones"][0]["start"] - 0.05, 0), w["phones"][-1]["end"]
         w["ref_start"], w["ref_end"] = max(rw["phones"][0]["start"] - 0.05, 0), rw["phones"][-1]["end"]
     intonation = compare_pitch(user, ref)
-    phones = [ph for w in words for ph in w["phones"]]
-    pscore = 100 * sum({"green": 1, "yellow": 0.5, "red": 0}[ph["status"]] for ph in phones) / max(len(phones), 1)
+    # Strict: scored per word, and one red word costs 1.5 words, so a few real errors can't hide among easy words.
+    penalty = sum({"green": 0, "yellow": 0.5, "red": 1.5}[worst(p["status"] for p in w["phones"])] for w in words)
+    pscore = max(0.0, 100 * (1 - penalty / max(len(words), 1)))
     sw = [w["stress_ok"] for w in words if w["stress_ok"] is not None]
     sscore = 100 * sum(sw) / len(sw) if sw else None
     scores = {"phonemes": round(pscore), "stress": None if sscore is None else round(sscore),
               "intonation": intonation["score"]}
-    parts = [v for v in scores.values() if v is not None]
-    scores["overall"] = round(sum(parts) / len(parts))
+    wts = {"phonemes": 0.6, "stress": 0.2, "intonation": 0.2}
+    got = {k: v for k, v in scores.items() if v is not None}
+    avg = sum(wts[k] * v for k, v in got.items()) / sum(wts[k] for k in got)
+    scores["overall"] = round(min(avg, scores["phonemes"]))  # good melody can't cover wrong sounds
     return {
         "scores": scores,
         "summary": summary(scores, issues, intonation),

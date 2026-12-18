@@ -48,7 +48,9 @@ Each graded attempt is then appended to the sheet's "Attempts" tab. The local CS
 backend\.venv\Scripts\python backend\selftest.py
 ```
 
-Grades a native TTS clip (should be mostly green) and a TTS clip with deliberate Thai-style errors (should be flagged red).
+Grades a native TTS clip (must score 85+ and be mostly green) and TTS clips with deliberate Thai-style errors (must be flagged red and score under 60).
+
+`backend\.venv\Scripts\python backend\stresstest.py` checks that words spoken with the stress on the wrong syllable are caught.
 
 ## Limits
 
