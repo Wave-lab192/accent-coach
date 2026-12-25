@@ -1,4 +1,4 @@
-﻿# Accent Coach
+# Accent Coach
 
 A fully local English pronunciation coach for General American, tuned for Thai speakers.
 It listens to your recording and grades the actual sounds, not just the words.
@@ -41,7 +41,7 @@ It listens to your recording and grades the actual sounds, not just the words.
 .\start.ps1
 ```
 
-Then open http://localhost:5173. The first run downloads the phoneme model (~1.3 GB) and the voice (~60 MB).
+Then open https://localhost:5173 (your browser warns about the self-signed certificate once; continue anyway). The first run downloads the phoneme model (~1.3 GB) and the voice (~60 MB).
 
 First-time setup, if you're on a new machine: install Python 3.12, Node 20+, and eSpeak NG
 (`winget install eSpeak-NG.eSpeak-NG`), then:
@@ -50,6 +50,14 @@ First-time setup, if you're on a new machine: install Python 3.12, Node 20+, and
 cd backend; py -3.12 -m venv .venv; .venv\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu126; .venv\Scripts\pip install -r requirements.txt; cd ..
 cd frontend; npm install; cd ..
 ```
+
+## Use it on an iPad (same Wi-Fi)
+
+1. Once, in PowerShell **as administrator**: `New-NetFirewallRule -DisplayName "Accent Coach" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5173 -Profile Private`
+2. Run `.\start.ps1` on the PC.
+3. In Safari on the iPad open `https://<PC IP address>:5173` (start.ps1 prints it as "Network"), then Show Details -> visit this website.
+
+There is no login: anyone on your home network can open it while it runs.
 
 ## Google Sheets sync (optional)
 
