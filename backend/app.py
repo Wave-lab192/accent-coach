@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import analyze
+import coach
 import ear
 import gen
 import stats
@@ -139,7 +140,10 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str
     except ValueError as e:
         raise HTTPException(400, str(e))
     result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text, "audio_quality": quality}
-    result |= judge(result, focus.strip())
+    result |= judge(result, focus.strip(), mode)
+    if mode == "melody":
+        v = voice.report(wav, load16k(AUDIO / Path(ref_url).name))
+        result["range"] = v and {"you": v["you"]["range_st"], "native": (v["native"] or v["you"])["range_st"]}
     if mode == "check":
         result["checkup"] = checkup(result, voice.report(wav, load16k(AUDIO / Path(ref_url).name)))
     attempt, sounds = stats.save_attempt(result, mode, focus)
@@ -165,7 +169,7 @@ def checkup(result, voice_report):
 PASS_OVERALL = 85
 
 
-def judge(result, focus):
+def judge(result, focus, mode="preset"):
     """Mark the drilled sounds, decide pass (every target sound green AND overall >= 85) and schedule the review."""
     if not focus:
         return {"focus": "", "passed": None, "next_review_days": None}
@@ -178,10 +182,42 @@ def judge(result, focus):
                 targets.append(p)
     if not targets:
         return {"focus": focus, "passed": None, "next_review_days": None}
+    if mode in ("word", "lesson"):  # coach drills: one thing at a time, only a clearly wrong target sound fails
+        passed = all(p["status"] != "red" for p in targets)
+        days = stats.review_update(result["text"], focus, passed) if mode == "lesson" else None
+        return {"focus": focus, "passed": passed, "next_review_days": days}
     off = [f"/{p['p']}/ in “{w['text']}”" for w in result["words"] for p in w["phones"] if p.get("target") and p["status"] != "green"]
     passed = not off and result["scores"]["overall"] >= PASS_OVERALL
     return {"focus": focus, "passed": passed, "targets_off": off,
             "next_review_days": stats.review_update(result["text"], focus, passed)}
+
+
+@app.get("/api/plan")
+def get_plan():
+    return {"plan": coach.load()}
+
+
+class DayReq(BaseModel):
+    day: int
+    score: int
+    move: float | None = None  # pitch movement, semitones
+    weak: list[str] = []
+    flat: bool = False
+
+
+@app.post("/api/plan/done")
+def plan_done(req: DayReq):
+    if not 1 <= req.day <= 7:
+        raise HTTPException(400, "day must be 1-7")
+    old = [g["name"] for g in stats.summary()["weakest"]]
+    return {"plan": coach.finish(req.day, req.score, req.move, req.weak, req.flat, old)}
+
+
+@app.get("/api/lesson")
+def lesson(focus: str):
+    if focus not in coach.LESSONS:
+        raise HTTPException(404, "No lesson for that sound.")
+    return coach.lesson(focus)
 
 
 @app.get("/api/review")

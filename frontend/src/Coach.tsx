@@ -1,0 +1,244 @@
+// The 7-day coach: one clear task per screen.
+import { useEffect, useRef, useState } from 'react'
+import { PARAGRAPH, post, type Checkup, type Result } from './api'
+import { startRecording } from './recorder'
+import { EarQuiz } from './Training'
+
+type Day = { day: number; focus: string; score: number | null; move: number | null }
+type Plan = { days: Day[] }
+type Lesson = { focus: string; title: string; why: string; how: string; words: string[]; sentences: string[] }
+
+const TITLES: Record<string, string> = {
+  Check: 'Let’s hear you', Melody: 'Use your whole voice', 'Final consonants': 'Finish your words',
+  'Consonant clusters': 'Keep consonants together', TH: 'The TH sound', 'L / R': 'L and R', 'V / W': 'V and W',
+  'S / Z / SH / CH': 'S, Z, SH and CH', 'Long vs short vowels': 'Long and short vowels', 'Open vowels (a / e / u)': 'A, E and U',
+}
+const title = (focus: string, day: number) => (focus === 'Check' && day > 1 ? 'Hear the difference' : TITLES[focus] ?? focus)
+
+const play = (url: string) => { if (url) new Audio(url).play() }
+
+// fetched before the tap, because iPad Safari only plays sound directly from a tap
+function useVoice(text: string) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    setUrl('')
+    let live = true
+    post('/api/reference', JSON.stringify({ text }), true).then((r) => live && setUrl(r.audio)).catch(() => {})
+    return () => { live = false }
+  }, [text])
+  return url
+}
+
+function Mic({ text, mode, focus, onResult, onStart }: { text: string; mode: string; focus: string; onResult: (r: Result) => void; onStart?: () => void }) {
+  const [state, setState] = useState<'idle' | 'rec' | 'busy'>('idle')
+  const [level, setLevel] = useState(0)
+  const [error, setError] = useState('')
+  const stop = useRef<null | (() => Promise<Blob>)>(null)
+  useEffect(() => () => { stop.current?.() }, [])  // leaving the screen releases the mic
+
+  const tap = async () => {
+    setError('')
+    try {
+      if (state === 'idle') {
+        onStart?.()
+        stop.current = await startRecording((l) => setLevel((old) => Math.max(Math.min(1, l.rms * 8), old * 0.9)))
+        setState('rec')
+        return
+      }
+      setState('busy')
+      const wav = await stop.current!()
+      stop.current = null
+      const fd = new FormData()
+      fd.append('text', text); fd.append('audio', wav, 'rec.wav'); fd.append('mode', mode); fd.append('focus', focus)
+      onResult(await post('/api/assess', fd))
+    } catch (e) { setError((e as Error).message) }
+    setState('idle')
+  }
+  return (
+    <div className="micwrap">
+      <button className={'mic ' + state} onClick={tap} disabled={state === 'busy'} aria-label={state === 'rec' ? 'Stop' : 'Record'}
+        style={state === 'rec' ? { boxShadow: `0 0 0 ${6 + level * 22}px rgba(232,93,74,.22)` } : undefined}>
+        {state === 'rec' ? '■' : state === 'busy' ? '…' : '🎤'}
+      </button>
+      <p className="hint">{state === 'rec' ? 'Listening. Tap when you’re done.' : state === 'busy' ? 'Checking…' : 'Tap and speak'}</p>
+      {error && <p className="error">{error}</p>}
+    </div>
+  )
+}
+
+// one verdict, one thing to fix
+function verdict(r: Result, mode: string, focus: string) {
+  if (r.audio_quality.too_quiet) return { good: false, head: 'I could barely hear you', tip: 'Move closer to the mic and speak up.' }
+  if (mode === 'melody') {
+    const m = r.range
+    const good = !!m && m.you >= 0.8 * m.native && (r.scores.intonation ?? 0) >= 50
+    return {
+      good, head: good ? 'That had life in it' : 'Still too flat',
+      tip: !m ? 'Say the whole sentence, a bit louder.' : good ? `Your pitch moved ${m.you} semitones (coach: ${m.native}).`
+        : `Your pitch moved ${m.you} semitones, the coach’s ${m.native}. Exaggerate: much higher on the key word, much lower at the end.`,
+    }
+  }
+  for (const w of r.words) {
+    const p = w.phones.find((x) => x.target && x.status === 'red') ?? w.phones.find((x) => x.target && x.status === 'yellow')
+    if (p) return {
+      good: p.status !== 'red' && !!r.passed, head: p.status === 'red' ? 'Not yet' : 'Close, make it cleaner',
+      tip: `In “${w.text}”, ${p.heard === null ? `the /${p.p}/ went missing` : p.heard === p.p ? `the /${p.p}/ was unclear` : `/${p.p}/ sounded like /${p.heard}/`}. ${p.tip ?? ''}`,
+    }
+  }
+  return r.passed ? { good: true, head: 'Nailed it', tip: `Every ${focus} sound was clear.` }
+    : { good: false, head: 'I couldn’t check that one', tip: 'Say it once more, clearly.' }
+}
+
+function Drill({ items, mode, focus, label, onDone }: { items: string[]; mode: string; focus: string; label: string; onDone: (passed: number) => void }) {
+  const [i, setI] = useState(0)
+  const [res, setRes] = useState<Result | null>(null)
+  const [passed, setPassed] = useState<boolean[]>([])
+  const text = items[i]
+  const coach = useVoice(text)
+  const v = res && verdict(res, mode, focus)
+  const next = () => {
+    if (i + 1 === items.length) return onDone(passed.filter(Boolean).length)
+    setI(i + 1); setRes(null)
+  }
+  return (
+    <div className="card center">
+      <p className="eyebrow">{label} {i + 1} of {items.length}</p>
+      <p className={'say ' + (mode === 'word' ? 'word1' : '')}>{text}</p>
+      <button className="ghost" onClick={() => play(coach)} disabled={!coach}>🔊 Hear the coach</button>
+      <Mic key={text} onStart={() => setRes(null)} text={text} mode={mode} focus={mode === 'melody' ? '' : focus} onResult={(r) => {
+        setRes(r)
+        if (verdict(r, mode, focus).good) setPassed((p) => { const q = [...p]; q[i] = true; return q })
+      }} />
+      {v && <div className={'verdict ' + (v.good ? 'good' : 'bad')}>
+        <b>{v.head}</b><p>{v.tip}</p>
+        <div className="row">
+          <button className="ghost" onClick={() => play(res!.user_audio)}>▶ Hear me</button>
+          <button className="ghost" onClick={() => play(coach)}>🔊 Coach again</button>
+        </div>
+      </div>}
+      {res && <button className={v?.good ? 'primary' : 'link'} onClick={next}>{v?.good ? 'Next →' : 'Move on for now'}</button>}
+    </div>
+  )
+}
+
+function CheckDay({ day, first, onExit, onPlan }: { day: number; first: Day | undefined; onExit: () => void; onPlan: (p: Plan) => void }) {
+  const [res, setRes] = useState<Result | null>(null)
+  const coach = useVoice(PARAGRAPH)
+  const c: Checkup | undefined = res?.checkup
+  const move = c?.voice?.you.range_st ?? null
+  const save = async () => {
+    const r = await post('/api/plan/done', JSON.stringify({
+      day, score: res!.scores.phonemes, move, weak: c?.groups.map((g) => g.name) ?? [],
+      flat: !!c?.voice?.notes.some((n) => n.name === 'Flat'),
+    }), true)
+    onPlan(r.plan); onExit()
+  }
+  if (!res) return (
+    <div className="card center">
+      <p className="eyebrow">Read this out loud, in your normal voice</p>
+      <p className="para">{PARAGRAPH}</p>
+      <button className="ghost" onClick={() => play(coach)} disabled={!coach}>🔊 Hear the coach first</button>
+      <Mic text={PARAGRAPH} mode="check" focus="" onResult={setRes} />
+    </div>
+  )
+  return (
+    <div className="card">
+      {day > 1 && first?.score != null && <>
+        <h2>Day 1 → today</h2>
+        <div className="compare">
+          <div><span>Clear sounds</span><b>{first.score} → {res.scores.phonemes}</b></div>
+          <div><span>Pitch movement</span><b>{first.move ?? '–'} → {move ?? '–'}</b></div>
+        </div>
+      </>}
+      <h2>{day === 1 ? 'What we’ll work on' : 'Still worth practicing'}</h2>
+      <ol className="weaklist">
+        {c?.voice?.notes.map((n) => <li key={n.name}><b>{n.name === 'Flat' ? 'Your voice is flat' : n.name + ' voice'}</b><span>{n.tip}</span></li>)}
+        {c?.groups.map((g) => <li key={g.name}><b>{TITLES[g.name] ?? g.name}</b><span>Missed in: {g.words.join(', ')}</span></li>)}
+      </ol>
+      <button className="primary" onClick={save}>{day === 1 ? 'Build my week →' : 'Save and finish →'}</button>
+      <button className="link" onClick={() => setRes(null)}>Record again</button>
+    </div>
+  )
+}
+
+function LessonDay({ day, onExit, onPlan }: { day: Day; onExit: () => void; onPlan: (p: Plan) => void }) {
+  const [lesson, setLesson] = useState<Lesson | null>(null)
+  const [stage, setStage] = useState<'learn' | 'ear' | 'words' | 'sentences' | 'done'>('learn')
+  const [words, setWords] = useState(0)
+  const [score, setScore] = useState(0)
+  useEffect(() => { fetch('/api/lesson?focus=' + encodeURIComponent(day.focus)).then((r) => r.json()).then(setLesson) }, [day.focus])
+  if (!lesson) return <p className="hint">Loading…</p>
+  const melody = day.focus === 'Melody'
+  const total = lesson.words.length + lesson.sentences.length
+
+  const finish = async (sentences: number) => {
+    const pct = Math.round((100 * (words + sentences)) / total)
+    setScore(pct); setStage('done')
+    onPlan((await post('/api/plan/done', JSON.stringify({ day: day.day, score: pct }), true)).plan)
+  }
+  if (stage === 'learn') return (
+    <div className="card">
+      <p className="eyebrow">Why it matters</p><p>{lesson.why}</p>
+      <p className="eyebrow">How to do it</p><p className="how">{lesson.how}</p>
+      <button className="primary" onClick={() => setStage(melody ? 'sentences' : 'ear')}>I’m ready →</button>
+    </div>
+  )
+  if (stage === 'ear') return <div className="card"><p className="eyebrow">First, train your ear</p><EarQuiz focus={day.focus} onDone={() => setStage('words')} /></div>
+  if (stage === 'words') return <Drill key="words" items={lesson.words} mode="word" focus={day.focus} label="Word" onDone={(n) => { setWords(n); setStage('sentences') }} />
+  if (stage === 'sentences') return <Drill key="sentences" items={lesson.sentences} mode={melody ? 'melody' : 'lesson'} focus={day.focus} label="Sentence" onDone={finish} />
+  return (
+    <div className="card center">
+      <p className="big">{score >= 70 ? '🎉' : '💪'}</p>
+      <h2>Day {day.day} done: {score}% nailed</h2>
+      <p>{score >= 70 ? 'Great work. Use it today: read something out loud with this in mind.' : 'This one is hard for you, which is why it’s worth it. Do this day once more tonight.'}</p>
+      <button className="primary" onClick={onExit}>Back to my week</button>
+    </div>
+  )
+}
+
+export default function Coach() {
+  const [plan, setPlan] = useState<Plan | null | undefined>(undefined)
+  const [open, setOpen] = useState<number | null>(null)
+  useEffect(() => { fetch('/api/plan').then((r) => r.json()).then((r) => setPlan(r.plan)) }, [])
+  if (plan === undefined) return <p className="hint">Loading…</p>
+
+  const days: Day[] = plan?.days ?? [{ day: 1, focus: 'Check', score: null, move: null }]
+  const today = days.find((d) => d.score === null)
+  const current = days.find((d) => d.day === open)
+
+  if (current) return (
+    <>
+      <div className="lessonhead">
+        <button className="link" onClick={() => setOpen(null)}>← My week</button>
+        <h1>{title(current.focus, current.day)}</h1>
+        <p className="eyebrow">Day {current.day} of 7</p>
+      </div>
+      {current.focus === 'Check'
+        ? <CheckDay day={current.day} first={days[0]} onExit={() => setOpen(null)} onPlan={setPlan} />
+        : <LessonDay key={current.day} day={current} onExit={() => setOpen(null)} onPlan={setPlan} />}
+    </>
+  )
+  return (
+    <>
+      <div className="hero">
+        <p className="eyebrow">{today ? `Day ${today.day} of 7 · about ${today.focus === 'Check' ? 3 : 10} minutes` : 'Week complete'}</p>
+        <h1>{today ? title(today.focus, today.day) : 'You finished your week'}</h1>
+        <p>{!plan ? 'Read one short paragraph. I’ll find your biggest habits and build your week around them.'
+          : today ? 'One habit today. Listen, copy, fix.' : 'Redo any day below to keep improving.'}</p>
+        {today && <button className="primary light" onClick={() => setOpen(today.day)}>{plan ? 'Start today’s lesson →' : 'Start →'}</button>}
+      </div>
+      {plan && <ol className="week">
+        {days.map((d) => (
+          <li key={d.day}>
+            <button className={d === today ? 'now' : d.score !== null ? 'did' : ''} onClick={() => setOpen(d.day)}>
+              <span className="num">{d.score !== null ? '✓' : d.day}</span>
+              <span className="name">{title(d.focus, d.day)}</span>
+              {d.score !== null && <span className="pts">{d.score}{d.focus === 'Check' ? '' : '%'}</span>}
+            </button>
+          </li>
+        ))}
+      </ol>}
+      <p className="hint">Honest goal: a week won’t make you sound born in America, but it can fix habits people notice. Keep going after day 7.</p>
+    </>
+  )
+}

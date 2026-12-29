@@ -26,7 +26,7 @@ It listens to your recording and grades the actual sounds, not just the words.
 - **Custom lines**: "Generate custom line" fills sentence templates from a word bank so the target sound lands at the
   start, middle and end of words and in clusters, then checks the result with the same phoneme pipeline the grader uses.
 - **Google Sheet sync** (optional): each attempt and its sounds are appended to a Google Sheet.
-- **Check my weak spots**: one button records a whole paragraph, then lists your 3 weakest sound groups with the words that missed, plus a rough voice reading (airy, raspy, flat) next to the native voice.
+- **My week** (home screen): a 7-day coach. Day 1 records a paragraph and builds the week from your weak sounds and voice; days 2-6 each train one habit (learn, ear quiz, words, sentences, one fix at a time); day 7 records the paragraph again and compares.
 - **Training steps** on the Practice tab: 1. Ear warm-up (6 minimal pairs for the target sound, e.g. light/right;
   listening accuracy is tracked apart from speaking) → 2. Listen at 1× → 3. Slow shadow (Piper re-synthesizes the line
   genuinely slower, ~0.75×, not slowed-down playback) → 4. Shadow at 1× → 5. Record & compare → 6. Swap & Say (the same

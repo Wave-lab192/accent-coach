@@ -31,7 +31,7 @@ export function EarQuiz({ focus, onDone }: { focus: string; onDone: () => void }
   if (round >= ROUNDS) return (
     <div>
       <p>Ear warm-up done: <b>{right} / {ROUNDS}</b> heard right.{right < ROUNDS && ' Listen again to the pairs you missed before you speak them.'}</p>
-      <div className="buttons"><button onClick={onDone}>Next: Listen →</button>
+      <div className="buttons"><button onClick={onDone}>Continue →</button>
         <button onClick={() => { setRound(0); setRight(0); next() }}>Another round</button></div>
     </div>
   )
