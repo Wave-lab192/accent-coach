@@ -13,7 +13,7 @@ export type Result = {
   summary: string; words: Word[]; connected: { kind: string; words: string; note: string }[]
   pitch: Curves; intonation_note: string; user_audio: string; ref_audio: string
   audio_quality: { clipped: boolean; too_quiet: boolean; level_db: number }
-  focus: string; passed: boolean | null; next_review_days: number | null; targets_off?: string[]; checkup?: Checkup; range?: { you: number; native: number } | null
+  focus: string; passed: boolean | null; next_review_days: number | null; targets_off?: string[]; checkup?: Checkup; azure?: { error?: string; passed?: boolean; tip?: string; words?: { text: string; status: string }[] }; range?: { you: number; native: number } | null
 }
 // covers every trouble group: TH, L/R, V/W, S/SH/CH, long/short and open vowels, final consonants, clusters; ends with a question
 export const PARAGRAPH = "Last Thursday, my brother and I took the early train to a little village by the river. The weather was warm, but a strong wind blew across the fields. We visited three small shops, bought fresh bread and cheese, and sat beside the water to eat. She asked whether we would like a cup of hot coffee. I really enjoyed the whole trip. Would you like to go there with us next week?"

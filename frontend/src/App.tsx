@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import Stats from './Stats'
 import { Review, type ReviewItem } from './Training'
-import Coach, { Mic, useVoice, verdict } from './Coach'
+import Coach, { Marks, Mic, useVoice, verdict } from './Coach'
 import { type Result } from './api'
 import './App.css'
 
@@ -36,6 +36,7 @@ export default function App() {
 
 // one tip, from the worst red (then yellow) sound; a review line only looks at its drilled sounds
 function oneTip(r: Result) {
+  if (r.azure?.passed !== undefined) return verdict(r, 'lesson', r.focus)
   const drilled = r.passed !== null
   const bad = r.words.flatMap((w) => w.phones.filter((p) => p.status !== 'green' && (!drilled || p.target)).map((p) => ({ w, p })))
     .sort((a, b) => Number(b.p.status === 'red') - Number(a.p.status === 'red') || a.p.gop - b.p.gop)[0]
@@ -69,7 +70,7 @@ function Practice({ line, onLine, onGraded }: { line: Line; onLine: (l: Line) =>
       {text.trim() && <Mic key={text} text={text} mode="lesson" focus={focus} onStart={() => setRes(null)}
         onResult={(result) => { setRes({ text, r: result }); onGraded() }} />}
       {r && v && <div className={'verdict ' + (v.good ? 'good' : 'bad')}>
-        <b>{v.head}</b><p>{v.tip}</p>
+        <b>{v.head}</b><Marks r={r} /><p>{v.tip}</p>
         <div className="row">
           <button className="ghost" onClick={() => new Audio(r.user_audio).play()}>▶ Hear me</button>
           <button className="ghost" onClick={() => new Audio(r.ref_audio).play()}>🔊 Hear it again</button>

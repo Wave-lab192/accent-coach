@@ -139,3 +139,6 @@ p.big { font-size: 52px; margin: 0; }
 .guide svg { height: 34px; width: 100%; min-width: 34px; }
 .guide polyline { fill: none; stroke: var(--day, #6247d9); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .guide .stress { color: #e60023; }
+.marks { font-size: 22px; font-weight: 700; margin: 8px 0; }
+.marks .wrong, .marks .missed { color: #e60023; text-decoration: underline; }
+.marks .missed, .marks .extra { text-decoration: line-through; }

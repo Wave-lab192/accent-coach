@@ -66,6 +66,13 @@ export function Mic({ text, mode, focus, onResult, onStart }: { text: string; mo
   )
 }
 
+// which words were wrong, at a glance
+export function Marks({ r }: { r: Result }) {
+  if (r.azure?.error) return <p className="hint">{r.azure.error}</p>
+  if (!r.azure?.words?.length) return null
+  return <p className="marks">{r.azure.words.map((w, i) => <span key={i} className={w.status}>{w.text} </span>)}</p>
+}
+
 // plain spellings instead of phonetic symbols
 const SOUNDS: Record<string, string> = {
   θ: 'th', ð: 'th', ʃ: 'sh', ʒ: 'zh', tʃ: 'ch', dʒ: 'j', ŋ: 'ng', ɹ: 'r', j: 'y', ɾ: 't', ɡ: 'g', iː: 'ee', i: 'ee', ɪ: 'i (as in sit)',
@@ -79,8 +86,11 @@ const plain = (tip?: string) => (tip ?? '').replace(/^Close, but it drifted towa
 // one verdict, one thing to fix
 export function verdict(r: Result, mode: string, focus: string) {
   if (r.audio_quality.too_quiet) return { good: false, head: 'I could barely hear you', tip: 'Move closer to the mic and speak up.' }
+  const a = r.azure
+  if (a && a.passed === false) return { good: false, head: 'Not yet', tip: plain(a.tip) }
+  if (a?.passed && mode !== 'melody') return { good: true, head: 'Nailed it', tip: a.tip! }
   if (mode === 'melody') {
-    if ((r.scores.phonemes ?? 0) < 50) return { good: false, head: 'I didn’t catch those words', tip: 'Say the sentence on screen, clearly.' }
+    if (!a?.passed && (r.scores.phonemes ?? 0) < 50) return { good: false, head: 'I didn’t catch those words', tip: 'Say the sentence on screen, clearly.' }
     const m = r.range
     const good = !!m && m.you >= 0.7 * m.native  // pitch movement only: shouting doesn't change it
     return {
@@ -134,7 +144,10 @@ function Drill({ items, mode, focus, label, onDone }: { items: string[]; mode: s
   const testing = sentence && alone
   const coach = useVoice(text)
   const v = res && verdict(res, mode, focus)
+  const [tries, setTries] = useState(0)
+  const stuck = tries >= 3
   const next = () => {
+    setTries(0)
     if (i + 1 === items.length) return onDone(passed.filter(Boolean).length)
     setI(i + 1); setRes(null); setAlone(false)
   }
@@ -146,20 +159,20 @@ function Drill({ items, mode, focus, label, onDone }: { items: string[]; mode: s
           {sentence ? <Guide text={text} /> : <p className="say word1">{text}</p>}
           <button className="ghost" onClick={() => play(coach)} disabled={!coach}>🔊 Hear the coach</button>
         </>}
-      <Mic key={text + alone} onStart={() => setRes(null)} text={text} mode={mode} focus={mode === 'melody' ? '' : focus} onResult={(r) => {
+      <Mic key={text + alone} onStart={() => { setRes(null); setTries((n) => n + 1) }} text={text} mode={mode} focus={mode === 'melody' ? '' : focus} onResult={(r) => {
         setRes(r)
         if ((!sentence || alone) && verdict(r, mode, focus).good) setPassed((p) => { const q = [...p]; q[i] = true; return q })
       }} />
       {v && <div className={'verdict ' + (v.good ? 'good' : 'bad')}>
-        <b>{v.head}</b><p>{v.tip}</p>
+        <b>{v.head}</b><Marks r={res!} /><p>{v.tip}</p>
         <div className="row">
           <button className="ghost" onClick={() => play(res!.user_audio)}>▶ Hear me</button>
           {!testing && <button className="ghost" onClick={() => play(coach)}>🔊 Coach again</button>}
         </div>
       </div>}
-      {!res && <button className="link" onClick={() => (sentence && !alone ? setAlone(true) : next())}>Skip</button>}
-      {res && (sentence && !alone
-        ? <button className={v?.good ? 'primary' : 'link'} onClick={() => { setAlone(true); setRes(null) }}>Now without help →</button>
+      {!res && stuck && <button className="link" onClick={next}>Skip</button>}
+      {res && (v?.good || stuck) && (sentence && !alone
+        ? <button className={v?.good ? 'primary' : 'link'} onClick={() => { setAlone(true); setRes(null); setTries(0) }}>Now without help →</button>
         : <button className={v?.good ? 'primary' : 'link'} onClick={next}>{v?.good ? 'Next →' : 'Move on for now'}</button>)}
     </div>
   )

@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import analyze
+import azure
 import coach
 import ear
 import gen
@@ -201,6 +202,12 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str
     if mode in ("word", "lesson"):
         be_fair(result, ref_an, text)
     result |= judge(result, focus.strip(), mode)
+    if mode != "check" and (cloud := azure.check(wav, text)):  # the paragraph check stays local, so day 1 and 7 compare
+        result["azure"] = cloud
+        if "passed" in cloud:
+            if result["passed"] is not None and mode != "word" and not cloud["passed"]:
+                stats.review_update(text, result["focus"], False)
+            result["passed"] = cloud["passed"]
     if mode == "melody":
         you, native = voice.pitch_range(wav), voice.pitch_range(load16k(AUDIO / Path(ref_url).name))
         result["range"] = None if you is None or native is None else {"you": round(you, 1), "native": round(native, 1)}
