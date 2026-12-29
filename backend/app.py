@@ -1,7 +1,9 @@
+import copy
 import hashlib
 import io
 import json
 import random
+import re
 import threading
 import time
 import wave
@@ -39,6 +41,7 @@ app = FastAPI()
 app.mount("/audio", StaticFiles(directory=AUDIO), name="audio")
 _voice = None
 _ref_cache: dict[str, dict] = {}
+_unfair: dict[str, list[bool]] = {}
 
 
 def piper_voice():
@@ -77,6 +80,11 @@ def elevenlabs(text, speed, path):
 
 
 def tts(text, speed=1.0):
+    with analyze.LOCK:  # no half-written clips; Piper shares espeak
+        return _tts(text, speed)
+
+
+def _tts(text, speed):
     """Piper reference clip. speed < 1 is genuinely slower speech (longer phones), not slowed-down playback."""
     key = hashlib.sha1(text.encode()).hexdigest()[:12]
     name = f"ref_{key}" + ("" if speed == 1.0 else f"_x{speed:g}")
@@ -95,11 +103,61 @@ def tts(text, speed=1.0):
     return path.stem, path
 
 
+def be_fair(result, ref_an, text):
+    """A sound the checker marks wrong even for the coach's own voice is never a fail for the learner."""
+    if text not in _unfair:
+        ref = copy.deepcopy(ref_an)
+        _unfair[text] = [p["status"] == "red" for w in analyze.grade(ref, ref_an, text)["words"] for p in w["phones"]]
+    for p, unfair in zip((p for w in result["words"] for p in w["phones"]), _unfair[text]):
+        if unfair and p["status"] == "red":
+            p["status"] = "yellow"
+
+
 def reference(text):
     key, path = tts(text)
     if key not in _ref_cache:
         _ref_cache[key] = analyze.analyze_audio(load16k(path), text)
     return f"/audio/{path.name}", _ref_cache[key]
+
+
+# words said lightly in General American; everything else gets stressed
+FUNCTION_WORDS = set("""a an the i you he she it we they me him her us them my your his its our their this that these those
+to in on at of for from with by as into about than and or but so if because
+am is are was were be been being do does did have has had can could will would shall should may might must
+i'm you're he's she's it's we're they're i've you've we've they've i'll you'll he'll she'll we'll they'll i'd there some just""".split())
+
+
+@app.get("/api/guide")
+def guide(text: str):
+    """Per word: should it be stressed, and the coach voice's pitch shape over it (same clip /api/reference plays)."""
+    text = text.strip()
+    if not analyze.target_words(text):
+        raise HTTPException(400, "Sentence has no words.")
+    try:
+        _, an = reference(text)  # cached in _ref_cache
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    t, st = an["pitch_t"], an["pitch_st"]
+    voiced = ~np.isnan(st)
+    lo, hi = np.percentile(st[voiced], [5, 95]) if voiced.any() else (0, 0)
+    aligned, tokens, words = iter(an["words"]), text.split(), []
+    for token in tokens:
+        parts = [next(aligned) for _ in re.findall(r"[A-Za-z][A-Za-z']*", token)]  # same split as target_words
+        line = []
+        if parts:
+            m = voiced & (t >= parts[0]["phones"][0]["start"]) & (t < parts[-1]["phones"][-1]["end"])
+            if m.any():
+                grid = np.linspace(t[m][0], t[m][-1], int(np.clip(m.sum() // 5, 6, 12)))
+                y = (np.interp(grid, t[m], st[m]) - lo) / (hi - lo + 1e-9)
+                line = [round(float(v), 2) for v in np.clip(y, 0, 1)]
+        bare = re.sub(r"[^a-z']", "", token.lower().replace("\u2019", "'"))
+        stress = len(tokens) > 1 and bool(parts) and bare not in FUNCTION_WORDS
+        words.append({"text": token, "stress": stress, "line": line})
+    # red only on the few words the coach lifts highest, or everything looks important
+    stressed = sorted((w for w in words if w["stress"]), key=lambda w: max(w["line"], default=0), reverse=True)
+    for w in stressed[2 if len(words) <= 6 else 3:]:
+        w["stress"] = False
+    return {"words": words}
 
 
 class RefReq(BaseModel):
@@ -140,6 +198,8 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str
     except ValueError as e:
         raise HTTPException(400, str(e))
     result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text, "audio_quality": quality}
+    if mode in ("word", "lesson"):
+        be_fair(result, ref_an, text)
     result |= judge(result, focus.strip(), mode)
     if mode == "melody":
         you, native = voice.pitch_range(wav), voice.pitch_range(load16k(AUDIO / Path(ref_url).name))

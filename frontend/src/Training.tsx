@@ -52,49 +52,18 @@ export function EarQuiz({ focus, onDone }: { focus: string; onDone: () => void }
   )
 }
 
-// Swap & Say: same pattern, new words. Pick a swapped line or type your own.
-export function SwapSay({ text, focus, onPick }: { text: string; focus: string; onPick: (t: string) => void }) {
-  const [swaps, setSwaps] = useState<{ text: string; old: string; new: string }[] | null>(null)
-  const [own, setOwn] = useState('')
-  useEffect(() => { postJson('/api/swaps', { text, focus }).then(setSwaps) }, [text, focus])
-  return (
-    <div>
-      <p>Now say the same kind of sentence with different words, so the sound sticks outside this one line.</p>
-      {swaps && swaps.length > 0 && <div className="buttons col">
-        {swaps.map((s) => <button key={s.text} onClick={() => onPick(s.text)}>{s.old} → <b>{s.new}</b>: {s.text}</button>)}
-      </div>}
-      {swaps && swaps.length === 0 && <p><small>No swappable words in this line, so type your own sentence.</small></p>}
-      <div className="buttons">
-        <input value={own} onChange={(e) => setOwn(e.target.value)} placeholder="…or type your own sentence with the same sound" />
-        <button disabled={!own.trim()} onClick={() => onPick(own.trim())}>Use mine →</button>
-      </div>
-    </div>
-  )
-}
-
 export type ReviewItem = { text: string; focus: string; step: number; due: string; last: string }
-const DAYS = [1, 3, 7, 14, 30]
-
-export function Review({ due, all, onPractice }: { due: ReviewItem[]; all: ReviewItem[]; onPractice: (r: ReviewItem) => void }) {
+export function Review({ due, onPractice }: { due: ReviewItem[]; onPractice: (r: ReviewItem) => void }) {
   return (
-    <>
-      <section>
-        <h2>Today's review <small>({due.length} due)</small></h2>
-        {due.length === 0 && <p>Nothing due. Lines you practice with a target sound come back here after 1, 3, 7, 14 and 30 days; a miss sends a line back to 1 day.</p>}
-        {due.map((r) => (
-          <div key={r.text} className="rev">
-            <span>{r.text} <span className="tag">{r.focus}</span></span>
-            <button onClick={() => onPractice(r)}>Practice</button>
-          </div>
-        ))}
-      </section>
-      {all.length > due.length && <section>
-        <h2>Coming up</h2>
-        <table><thead><tr><th>Line</th><th>Target</th><th>Due</th><th>Interval</th></tr></thead>
-          <tbody>{all.filter((r) => !due.some((d) => d.text === r.text)).map((r) => (
-            <tr key={r.text}><td>{r.text}</td><td>{r.focus}</td><td>{r.due.slice(0, 16)}</td><td>{DAYS[r.step]} d</td></tr>
-          ))}</tbody></table>
-      </section>}
-    </>
+    <div className="card">
+      <h2>Today's review</h2>
+      {due.length === 0 && <p className="hint">Nothing to review today.</p>}
+      {due.map((r) => (
+        <div key={r.text} className="rev">
+          <span>{r.text}</span>
+          <button onClick={() => onPractice(r)}>Practice</button>
+        </div>
+      ))}
+    </div>
   )
 }

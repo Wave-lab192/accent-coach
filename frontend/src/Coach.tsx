@@ -8,7 +8,7 @@ type Day = { day: number; focus: string; score: number | null; move: number | nu
 type Plan = { days: Day[] }
 type Lesson = { focus: string; title: string; why: string; how: string; words: string[]; sentences: string[] }
 
-const TITLES: Record<string, string> = {
+export const TITLES: Record<string, string> = {
   Check: 'Let’s hear you', Melody: 'Use your whole voice', 'Final consonants': 'Finish your words',
   'Consonant clusters': 'Keep consonants together', TH: 'The TH sound', 'L / R': 'L and R', 'V / W': 'V and W',
   'S / Z / SH / CH': 'S, Z, SH and CH', 'Long vs short vowels': 'Long and short vowels', 'Open vowels (a / e / u)': 'A, E and U',
@@ -18,7 +18,7 @@ const title = (focus: string, day: number) => (focus === 'Check' && day > 1 ? 'H
 const play = (url: string) => { if (url) new Audio(url).play() }
 
 // fetched before the tap, because iPad Safari only plays sound directly from a tap
-function useVoice(text: string) {
+export function useVoice(text: string) {
   const [url, setUrl] = useState('')
   useEffect(() => {
     setUrl('')
@@ -29,7 +29,7 @@ function useVoice(text: string) {
   return url
 }
 
-function Mic({ text, mode, focus, onResult, onStart }: { text: string; mode: string; focus: string; onResult: (r: Result) => void; onStart?: () => void }) {
+export function Mic({ text, mode, focus, onResult, onStart }: { text: string; mode: string; focus: string; onResult: (r: Result) => void; onStart?: () => void }) {
   const [state, setState] = useState<'idle' | 'rec' | 'busy'>('idle')
   const [level, setLevel] = useState(0)
   const [error, setError] = useState('')
@@ -66,8 +66,18 @@ function Mic({ text, mode, focus, onResult, onStart }: { text: string; mode: str
   )
 }
 
+// plain spellings instead of phonetic symbols
+const SOUNDS: Record<string, string> = {
+  θ: 'th', ð: 'th', ʃ: 'sh', ʒ: 'zh', tʃ: 'ch', dʒ: 'j', ŋ: 'ng', ɹ: 'r', j: 'y', ɾ: 't', ɡ: 'g', iː: 'ee', i: 'ee', ɪ: 'i (as in sit)',
+  ɛ: 'e (as in bed)', æ: 'a (as in cat)', ʌ: 'u (as in cup)', ɑː: 'o (as in hot)', ɔː: 'aw', ɔ: 'aw', ʊ: 'oo (as in book)',
+  uː: 'oo (as in food)', eɪ: 'ay', oʊ: 'oh', aɪ: 'eye', aʊ: 'ow', ɔɪ: 'oy', ə: 'uh', ɐ: 'uh', ᵻ: 'i (as in sit)', ɚ: 'er', ɜː: 'er',
+}
+const say = (p: string) => `“${SOUNDS[p] ?? p}”`
+// the first sentence of the tip is enough; drop the ones that only point at another symbol
+const plain = (tip?: string) => (tip ?? '').replace(/^Close, but it drifted toward \/.+?\/\. /, '').replace(/\/([^/ ]+)\//g, (_, p) => say(p)).split(/(?<=\.) /).slice(0, 2).join(' ')
+
 // one verdict, one thing to fix
-function verdict(r: Result, mode: string, focus: string) {
+export function verdict(r: Result, mode: string, focus: string) {
   if (r.audio_quality.too_quiet) return { good: false, head: 'I could barely hear you', tip: 'Move closer to the mic and speak up.' }
   if (mode === 'melody') {
     if ((r.scores.phonemes ?? 0) < 50) return { good: false, head: 'I didn’t catch those words', tip: 'Say the sentence on screen, clearly.' }
@@ -75,49 +85,82 @@ function verdict(r: Result, mode: string, focus: string) {
     const good = !!m && m.you >= 0.7 * m.native  // pitch movement only: shouting doesn't change it
     return {
       good, head: good ? 'That had life in it' : 'Still too flat',
-      tip: !m ? 'Say the whole sentence, a bit louder.' : good ? `Your pitch moved ${m.you} semitones (coach: ${m.native}).`
-        : `Your pitch moved ${m.you} semitones, the coach’s ${m.native}. Exaggerate: much higher on the key word, much lower at the end.`,
+      tip: !m ? 'Say the whole sentence again.' : good ? 'Your voice went up and down like the coach’s.'
+        : 'Make it bigger: go higher on the red word and drop low at the end.',
     }
   }
   for (const w of r.words) {
     const p = w.phones.find((x) => x.target && x.status === 'red') ?? w.phones.find((x) => x.target && x.status === 'yellow')
     if (p) return {
       good: p.status !== 'red' && !!r.passed, head: p.status === 'red' ? 'Not yet' : 'Close, make it cleaner',
-      tip: `In “${w.text}”, ${p.heard === null ? `the /${p.p}/ went missing` : p.heard === p.p ? `the /${p.p}/ was unclear` : `/${p.p}/ sounded like /${p.heard}/`}. ${p.tip ?? ''}`,
+      tip: `In “${w.text}”, ${p.heard === null ? `the ${say(p.p)} sound went missing` : p.heard === p.p || say(p.heard) === say(p.p) ? `the ${say(p.p)} sound was unclear` : `the ${say(p.p)} sound came out like ${say(p.heard)}`}. ${plain(p.tip)}`,
     }
   }
   return r.passed ? { good: true, head: 'Nailed it', tip: `Every ${focus} sound was clear.` }
     : { good: false, head: 'I couldn’t check that one', tip: 'Say it once more, clearly.' }
 }
 
+// the coach's sentence with help: a voice line over each word, important words in red
+function Guide({ text }: { text: string }) {
+  const [words, setWords] = useState<{ text: string; stress: boolean; line: number[] }[]>([])
+  useEffect(() => {
+    setWords([])
+    let live = true
+    fetch('/api/guide?text=' + encodeURIComponent(text)).then((r) => r.json()).then((r) => live && setWords(r.words ?? [])).catch(() => {})
+    return () => { live = false }
+  }, [text])
+  if (!words.length) return <p className="say">{text}</p>
+  return (
+    <p className="guide" aria-label={text}>
+      {words.map((w, i) => (
+        <span key={i} className={w.stress ? 'stress' : ''}>
+          <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+            <polyline points={w.line.map((v, j) => `${(100 * j) / Math.max(1, w.line.length - 1)},${36 - 32 * v}`).join(' ')} />
+          </svg>
+          {w.text}
+        </span>
+      ))}
+    </p>
+  )
+}
+
 function Drill({ items, mode, focus, label, onDone }: { items: string[]; mode: string; focus: string; label: string; onDone: (passed: number) => void }) {
   const [i, setI] = useState(0)
   const [res, setRes] = useState<Result | null>(null)
   const [passed, setPassed] = useState<boolean[]>([])
+  const [alone, setAlone] = useState(false)  // the try without help
   const text = items[i]
+  const sentence = mode !== 'word'
+  const testing = sentence && alone
   const coach = useVoice(text)
   const v = res && verdict(res, mode, focus)
   const next = () => {
     if (i + 1 === items.length) return onDone(passed.filter(Boolean).length)
-    setI(i + 1); setRes(null)
+    setI(i + 1); setRes(null); setAlone(false)
   }
   return (
     <div className="card center">
       <p className="eyebrow">{label} {i + 1} of {items.length}</p>
-      <p className={'say ' + (mode === 'word' ? 'word1' : '')}>{text}</p>
-      <button className="ghost" onClick={() => play(coach)} disabled={!coach}>🔊 Hear the coach</button>
-      <Mic key={text} onStart={() => setRes(null)} text={text} mode={mode} focus={mode === 'melody' ? '' : focus} onResult={(r) => {
+      {testing ? <><p className="eyebrow">Now without help</p><p className="say">{text}</p></>
+        : <>
+          {sentence ? <Guide text={text} /> : <p className="say word1">{text}</p>}
+          <button className="ghost" onClick={() => play(coach)} disabled={!coach}>🔊 Hear the coach</button>
+        </>}
+      <Mic key={text + alone} onStart={() => setRes(null)} text={text} mode={mode} focus={mode === 'melody' ? '' : focus} onResult={(r) => {
         setRes(r)
-        if (verdict(r, mode, focus).good) setPassed((p) => { const q = [...p]; q[i] = true; return q })
+        if ((!sentence || alone) && verdict(r, mode, focus).good) setPassed((p) => { const q = [...p]; q[i] = true; return q })
       }} />
       {v && <div className={'verdict ' + (v.good ? 'good' : 'bad')}>
         <b>{v.head}</b><p>{v.tip}</p>
         <div className="row">
           <button className="ghost" onClick={() => play(res!.user_audio)}>▶ Hear me</button>
-          <button className="ghost" onClick={() => play(coach)}>🔊 Coach again</button>
+          {!testing && <button className="ghost" onClick={() => play(coach)}>🔊 Coach again</button>}
         </div>
       </div>}
-      {res && <button className={v?.good ? 'primary' : 'link'} onClick={next}>{v?.good ? 'Next →' : 'Move on for now'}</button>}
+      {!res && <button className="link" onClick={() => (sentence && !alone ? setAlone(true) : next())}>Skip</button>}
+      {res && (sentence && !alone
+        ? <button className={v?.good ? 'primary' : 'link'} onClick={() => { setAlone(true); setRes(null) }}>Now without help →</button>
+        : <button className={v?.good ? 'primary' : 'link'} onClick={next}>{v?.good ? 'Next →' : 'Move on for now'}</button>)}
     </div>
   )
 }
@@ -197,6 +240,10 @@ function LessonDay({ day, onExit, onPlan }: { day: Day; onExit: () => void; onPl
   )
 }
 
+// one color per day
+const COLORS = ['#e8453c', '#f07c1e', '#0f9d58', '#0b8fce', '#6247d9', '#d13c8c', '#c99400']
+const tint = (day: number) => ({ '--day': COLORS[day - 1] }) as React.CSSProperties
+
 export default function Coach() {
   const [plan, setPlan] = useState<Plan | null | undefined>(undefined)
   const [open, setOpen] = useState<number | null>(null)
@@ -208,7 +255,7 @@ export default function Coach() {
   const current = days.find((d) => d.day === open)
 
   if (current) return (
-    <>
+    <div style={tint(current.day)}>
       <div className="lessonhead">
         <button className="link" onClick={() => setOpen(null)}>← My week</button>
         <h1>{title(current.focus, current.day)}</h1>
@@ -217,11 +264,11 @@ export default function Coach() {
       {current.focus === 'Check'
         ? <CheckDay day={current.day} first={days[0]} onExit={() => setOpen(null)} onPlan={setPlan} />
         : <LessonDay key={current.day} day={current} onExit={() => setOpen(null)} onPlan={setPlan} />}
-    </>
+    </div>
   )
   return (
     <>
-      <div className="hero">
+      <div className="hero" style={tint(today?.day ?? 7)}>
         <p className="eyebrow">{today ? `Day ${today.day} of 7 · about ${today.focus === 'Check' ? 3 : 10} minutes` : 'Week complete'}</p>
         <h1>{today ? title(today.focus, today.day) : 'You finished your week'}</h1>
         <p>{!plan ? 'Read one short paragraph. I’ll find your biggest habits and build your week around them.'
@@ -230,7 +277,7 @@ export default function Coach() {
       </div>
       {plan && <ol className="week">
         {days.map((d) => (
-          <li key={d.day}>
+          <li key={d.day} style={tint(d.day)}>
             <button className={d === today ? 'now' : d.score !== null ? 'did' : ''} onClick={() => setOpen(d.day)}>
               <span className="num">{d.score !== null ? '✓' : d.day}</span>
               <span className="name">{title(d.focus, d.day)}</span>

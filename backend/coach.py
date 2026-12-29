@@ -28,7 +28,7 @@ LESSONS = {
               ["very", "vest", "west", "wine", "vine"], ["We visit a very wet village.", "Victor wants a warm vest.", "We love the view."]),
     "S / Z / SH / CH": ("S, Z, SH and CH", "Ending sounds like 's' and 'z' carry plurals and tense, and 'sh' is not 's'.",
                         "S: thin hiss. Z: same, with your voice buzzing. SH: round your lips. CH: start with a 't' and release into SH.",
-                        ["she", "cheese", "watch", "shop", "rise"], ["She sells sea shells by the shore.", "He always uses his eyes and ears.", "Which cheese did she choose?"]),
+                        ["she", "cheese", "watch", "shop", "rise"], ["She sells sea shells by the shore.", "He always uses his eyes and ears.", "She chose a cheap shirt."]),
     "Long vs short vowels": ("Long and short vowels", "'Sheep' and 'ship' must sound different.",
                              "Long 'ee': smile and hold it. Short 'i': relax your mouth and keep it quick.",
                              ["sheep", "ship", "seat", "sit", "pool"], ["Please sit in this seat.", "These ships are cheap.", "Fill it until you feel it."]),

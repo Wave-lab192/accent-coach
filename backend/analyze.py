@@ -1,6 +1,7 @@
 """Pronunciation analysis: wav2vec2 phoneme CTC + forced alignment + pitch/stress."""
 import os
 import re
+import threading
 
 os.environ.setdefault("PHONEMIZER_ESPEAK_LIBRARY", r"C:\Program Files\eSpeak NG\libespeak-ng.dll")
 
@@ -108,7 +109,15 @@ def tokenize_ipa(ipa):
     return out
 
 
+LOCK = threading.RLock()  # espeak and the model break when two requests use them at once
+
+
 def target_words(text):
+    with LOCK:
+        return _target_words(text)
+
+
+def _target_words(text):
     words = re.findall(r"[A-Za-z][A-Za-z']*", text)
     # Whole-sentence phonemes give natural weak forms ("a" = ɐ, not eɪ); espeak sometimes merges
     # words ("of the"), so fall back to per-word citation forms when the word count doesn't match.
@@ -260,6 +269,11 @@ def segment_audio(wav, words, spans):
 
 
 def analyze_audio(wav, text):
+    with LOCK:
+        return _analyze_audio(wav, text)
+
+
+def _analyze_audio(wav, text):
     """Align audio to the target text. Used for both the learner and the TTS reference."""
     words = [{**w, "phones": [{"p": p, "stress": s} for p, s in w["phones"]]} for w in target_words(text)]
     tokens = [VOCAB[ph["p"]] for w in words for ph in w["phones"]]

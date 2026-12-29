@@ -47,7 +47,9 @@ def _phones(words):
     """Per-word phone lists (cached)."""
     todo = [w for w in set(words) if w not in _cache]
     if todo:
-        for w, ipa in zip(todo, analyze._espeak.phonemize(todo, strip=True)):
+        with analyze.LOCK:
+            ipas = analyze._espeak.phonemize(todo, strip=True)
+        for w, ipa in zip(todo, ipas):
             _cache[w] = [p for p, _ in analyze.tokenize_ipa(ipa)]
     return [_cache[w] for w in words]
 

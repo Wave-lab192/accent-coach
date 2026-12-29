@@ -1,6 +1,6 @@
-import type { Curves } from './PitchCanvas'
+type Curve = { t: number[]; st: (number | null)[] }
+type Curves = { ref: Curve; user: Curve }
 
-export type Sentence = { level: number; focus: string; text: string }
 export type Phone = { p: string; heard: string | null; status: Status; gop: number; leaning: string | null; tip?: string; stress: number; target?: boolean }
 export type Status = 'green' | 'yellow' | 'red'
 export type Word = {
@@ -21,7 +21,6 @@ export type Checkup = {
   groups: { name: string; accuracy: number; words: string[] }[]
   voice: null | { notes: { name: string; tip: string }[]; you: Record<string, number>; native: Record<string, number> | null }
 }
-export const STEPS = ['Ear warm-up', 'Listen', 'Slow shadow', 'Shadow', 'Record & compare', 'Swap & Say']
 
 export const post = async (url: string, body: BodyInit, json = false) => {
   const r = await fetch(url, { method: 'POST', body, headers: json ? { 'Content-Type': 'application/json' } : {} })

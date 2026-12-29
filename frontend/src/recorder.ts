@@ -53,11 +53,3 @@ async function toWav16k(blob: Blob): Promise<Blob> {
   pcm.forEach((v, i) => buf.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true))
   return new Blob([buf], { type: 'audio/wav' })
 }
-
-export function playSegment(url: string, start: number, end: number) {
-  const a = new Audio(url)
-  a.onloadedmetadata = () => {
-    a.currentTime = start
-    a.play().then(() => setTimeout(() => a.pause(), (end - start) * 1000 + 80))
-  }
-}

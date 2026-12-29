@@ -82,10 +82,7 @@ SUB_TIPS = {
     "ŋ>n": "Use the back of your tongue against the soft roof, not the tip.",
 }
 
-DROPPED_TIP = (
-    "You dropped this sound. Thai words don't release final consonants, so English endings often vanish. "
-    "Finish the word: close your mouth into the final sound completely, even if you release it softly."
-)
+DROPPED_TIP = "Say it all the way."
 
 FLAT_STRESS_TIP = (
     "All syllables sounded about the same. Make the stressed syllable longer, louder and a bit higher in pitch, "
