@@ -60,6 +60,10 @@ cd frontend; npm install; cd ..
 
 There is no login: anyone on your home network can open it while it runs.
 
+## ElevenLabs voice (optional)
+
+Put an API key in `backend/elevenlabs_key.txt` (git-ignored) to use an ElevenLabs voice as the reference. Practice sentences are then sent to ElevenLabs, and each clip is cached. Without a key, or if the call fails (offline, quota used up), the local Piper voice is used.
+
 ## Google Sheets sync (optional)
 
 1. Create a new Google Sheet. Open **Extensions → Apps Script**.

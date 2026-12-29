@@ -8,3 +8,4 @@ backend/data/
 backend/models/
 .wheels/
 backend/sheets_url.txt
+backend/elevenlabs_key.txt

@@ -31,6 +31,9 @@ SHEETS_URL_FILE = ROOT / "sheets_url.txt"  # paste your Apps Script web-app URL 
 VOICE = "en_US-lessac-medium"  # shortcut: one US voice; a UK toggle would add en_GB-alba-medium
 VOICE_URL = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/{VOICE}"
 
+EL_KEY_FILE = ROOT / "elevenlabs_key.txt"  # optional, git-ignored; without it the local Piper voice is used
+EL_VOICE = "XrExE9yKIg1WjnnlVkGX"  # "Matilda", American, educational
+
 app = FastAPI()
 app.mount("/audio", StaticFiles(directory=AUDIO), name="audio")
 _voice = None
@@ -55,10 +58,31 @@ def load16k(path):
     return parselmouth.Sound(str(path)).convert_to_mono().resample(analyze.SR).values[0].astype(np.float32)
 
 
+def elevenlabs(text, speed, path):
+    """Save an ElevenLabs clip to path. False (no key, quota, offline) means: use Piper."""
+    key = EL_KEY_FILE.read_text().strip() if EL_KEY_FILE.exists() else ""
+    if not key:
+        return False
+    try:
+        r = requests.post(f"https://api.elevenlabs.io/v1/text-to-speech/{EL_VOICE}?output_format=pcm_16000",
+                          headers={"xi-api-key": key}, timeout=60,
+                          json={"text": text, "model_id": "eleven_multilingual_v2", "voice_settings": {"speed": speed}})
+        r.raise_for_status()
+    except requests.RequestException as e:
+        print("ElevenLabs failed, using the local voice:", e, getattr(e.response, "text", "")[:300])
+        return False
+    sf.write(path, np.frombuffer(r.content, np.int16), 16000)
+    return True
+
+
 def tts(text, speed=1.0):
     """Piper reference clip. speed < 1 is genuinely slower speech (longer phones), not slowed-down playback."""
     key = hashlib.sha1(text.encode()).hexdigest()[:12]
-    path = AUDIO / (f"ref_{key}.wav" if speed == 1.0 else f"ref_{key}_x{speed:g}.wav")
+    name = f"ref_{key}" + ("" if speed == 1.0 else f"_x{speed:g}")
+    path = AUDIO / f"{name}_el.wav"
+    if EL_KEY_FILE.exists() and (path.exists() or elevenlabs(text, speed, path)):
+        return path.stem, path
+    path = AUDIO / f"{name}.wav"
     if not path.exists():
         from piper_tts.config import SynthesisConfig
         with wave.open(str(path), "wb") as wf:
@@ -67,7 +91,7 @@ def tts(text, speed=1.0):
             ls = 1 + (1 / speed - 1) * 1.5
             cfg = SynthesisConfig(length_scale=ls, noise_w_scale=0.3) if speed != 1.0 else None
             piper_voice().synthesize_wav(text, wf, syn_config=cfg)
-    return key, path
+    return path.stem, path
 
 
 def reference(text):
