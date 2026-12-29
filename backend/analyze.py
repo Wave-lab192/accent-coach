@@ -1,4 +1,4 @@
-﻿"""Pronunciation analysis: wav2vec2 phoneme CTC + forced alignment + pitch/stress."""
+"""Pronunciation analysis: wav2vec2 phoneme CTC + forced alignment + pitch/stress."""
 import os
 import re
 
@@ -158,7 +158,7 @@ def ctc_align(logp, tokens):
     states = np.zeros(T, int)
     for t in range(T - 1, -1, -1):
         states[t] = s
-        s -= bp[t, s]
+        s -= int(bp[t, s])  # int8 minus a long text's state index overflows
     spans = [[None, None] for _ in range(L)]
     for t, s in enumerate(states):
         if s % 2:

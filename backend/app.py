@@ -19,6 +19,7 @@ import analyze
 import ear
 import gen
 import stats
+import voice
 from sentences import SENTENCES
 
 ROOT = Path(__file__).parent
@@ -115,9 +116,26 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str
         raise HTTPException(400, str(e))
     result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text, "audio_quality": quality}
     result |= judge(result, focus.strip())
+    if mode == "check":
+        result["checkup"] = checkup(result, voice.report(wav, load16k(AUDIO / Path(ref_url).name)))
     attempt, sounds = stats.save_attempt(result, mode, focus)
     sync_sheet({"attempt": attempt, "sounds": sounds})
     return result
+
+
+def checkup(result, voice_report):
+    """Weak spots inside this one reading: score per sound group, worst first, with the words that missed."""
+    groups = {}
+    for w in result["words"]:
+        ps = [p["p"] for p in w["phones"]]
+        for i, p in enumerate(w["phones"]):
+            for g in stats.groups_of(p["p"], stats.position(ps, i)):
+                if g != "Other":
+                    hits = groups.setdefault(g, [])
+                    hits.append(({"green": 1.0, "yellow": 0.5}.get(p["status"], 0.0), w["text"]))
+    rows = [{"name": g, "accuracy": round(100 * sum(s for s, _ in h) / len(h)),
+             "words": list(dict.fromkeys(t for s, t in h if s < 1))[:6]} for g, h in groups.items()]
+    return {"groups": sorted((r for r in rows if r["words"]), key=lambda r: r["accuracy"])[:3], "voice": voice_report}
 
 
 PASS_OVERALL = 85

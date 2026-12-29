@@ -18,7 +18,13 @@ type Result = {
   summary: string; words: Word[]; connected: { kind: string; words: string; note: string }[]
   pitch: Curves; intonation_note: string; user_audio: string; ref_audio: string
   audio_quality: { clipped: boolean; too_quiet: boolean; level_db: number }
-  focus: string; passed: boolean | null; next_review_days: number | null; targets_off?: string[]
+  focus: string; passed: boolean | null; next_review_days: number | null; targets_off?: string[]; checkup?: Checkup
+}
+// covers every trouble group: TH, L/R, V/W, S/SH/CH, long/short and open vowels, final consonants, clusters; ends with a question
+const PARAGRAPH = "Last Thursday, my brother and I took the early train to a little village by the river. The weather was warm, but a strong wind blew across the fields. We visited three small shops, bought fresh bread and cheese, and sat beside the water to eat. She asked whether we would like a cup of hot coffee. I really enjoyed the whole trip. Would you like to go there with us next week?"
+type Checkup = {
+  groups: { name: string; accuracy: number; words: string[] }[]
+  voice: null | { notes: { name: string; tip: string }[]; you: Record<string, number>; native: Record<string, number> | null }
 }
 const STEPS = ['Ear warm-up', 'Listen', 'Slow shadow', 'Shadow', 'Record & compare', 'Swap & Say']
 
@@ -78,6 +84,9 @@ export default function App() {
     new Audio(audio).play()
   })
 
+  // one button: load the paragraph and start recording right away
+  const startCheck = () => { setLine(PARAGRAPH, 'check', '', 4); toggleRecord() }
+
   const toggleRecord = async () => {
     if (!recording) {
       setError(''); setClipSeen(false)
@@ -122,6 +131,10 @@ export default function App() {
       {tab === 'practice' && <>
         {stats && stats.weakest.length > 0 && <WeakSpots weakest={stats.weakest} onDrill={generate} disabled={!!busy || recording} />}
 
+        <div className="buttons">
+          <button className="big" onClick={startCheck} disabled={!!busy || recording}>🎤 Check my weak spots (read a paragraph)</button>
+        </div>
+
         <section className="pick">
           <select value="" onChange={(e) => setLine(e.target.value)}>
             <option value="">Choose a practice sentence…</option>
@@ -139,7 +152,7 @@ export default function App() {
             </select>
             {mode.mode === 'custom' && <span className="tag">custom line · {mode.focus}</span>}
           </div>
-          <textarea value={text} onChange={(e) => setLine(e.target.value, 'own', undefined, step)} rows={2} placeholder="…or type/paste your own sentence" />
+          <textarea value={text} onChange={(e) => setLine(e.target.value, 'own', undefined, step)} rows={mode.mode === 'check' ? 7 : 2} placeholder="…or type/paste your own sentence" />
           <label className="target">Target sound:{' '}
             <select value={mode.focus} onChange={(e) => setMode({ ...mode, focus: e.target.value })}>
               <option value="">none (no pass / review)</option>
@@ -230,6 +243,7 @@ function Results({ result, selected, onSelect }: { result: Result; selected: Wor
       {(q.clipped || q.too_quiet) && (
         <p className="error">⚠ {q.clipped ? 'Your recording clipped (too loud), so some sounds may be graded wrong.' : 'Your recording was very quiet, so scores may be unreliable.'} Fix the mic level and try again.</p>
       )}
+      {result.checkup && <CheckupCard c={result.checkup} />}
       <section className="scores">
         {(['overall', 'phonemes', 'stress', 'intonation'] as const).map((k) => (
           <div key={k} className={'score ' + band(result.scores[k])}>
@@ -273,6 +287,26 @@ function Results({ result, selected, onSelect }: { result: Result; selected: Wor
         </section>
       )}</>}
     </>
+  )
+}
+
+function CheckupCard({ c }: { c: Checkup }) {
+  const v = c.voice
+  const rows = [['cpps', 'Clear vs airy (higher = clearer)'], ['hnr', 'Tone vs noise (higher = cleaner)'],
+    ['jitter', 'Pitch wobble % (lower = steadier)'], ['shimmer', 'Volume wobble % (lower = steadier)'], ['range_st', 'Pitch movement, semitones (higher = livelier)']]
+  return (
+    <section className="detail">
+      <h2>Your weak spots in this reading</h2>
+      {c.groups.length === 0 && <p>No sound mistakes found.</p>}
+      <ol>{c.groups.map((g) => <li key={g.name}><b>{g.name}</b> <span className={'pct ' + band(g.accuracy)}>{g.accuracy}%</span> in: {g.words.join(', ')}</li>)}</ol>
+      <h2>Your voice <small>(rough reading; room noise and the mic affect it)</small></h2>
+      {!v ? <p>Not enough voice in the recording to judge.</p> : <>
+        {v.notes.length === 0 && <p>No clear sign of an airy, raspy or flat voice in this take.</p>}
+        {v.notes.map((n) => <div key={n.name} className="tip yellow"><b>{n.name}</b><p>{n.tip}</p></div>)}
+        <table><thead><tr><th></th><th>You</th><th>Native voice</th></tr></thead>
+          <tbody>{rows.map(([k, label]) => <tr key={k}><td>{label}</td><td>{v.you[k]}</td><td>{v.native?.[k] ?? '–'}</td></tr>)}</tbody></table>
+      </>}
+    </section>
   )
 }
 
