@@ -70,8 +70,9 @@ function Mic({ text, mode, focus, onResult, onStart }: { text: string; mode: str
 function verdict(r: Result, mode: string, focus: string) {
   if (r.audio_quality.too_quiet) return { good: false, head: 'I could barely hear you', tip: 'Move closer to the mic and speak up.' }
   if (mode === 'melody') {
+    if ((r.scores.phonemes ?? 0) < 50) return { good: false, head: 'I didn’t catch those words', tip: 'Say the sentence on screen, clearly.' }
     const m = r.range
-    const good = !!m && m.you >= 0.8 * m.native && (r.scores.intonation ?? 0) >= 50
+    const good = !!m && m.you >= 0.7 * m.native  // pitch movement only: shouting doesn't change it
     return {
       good, head: good ? 'That had life in it' : 'Still too flat',
       tip: !m ? 'Say the whole sentence, a bit louder.' : good ? `Your pitch moved ${m.you} semitones (coach: ${m.native}).`

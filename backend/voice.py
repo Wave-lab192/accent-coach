@@ -4,6 +4,8 @@ import numpy as np
 import parselmouth
 from parselmouth.praat import call
 
+import analyze
+
 SR = 16000
 
 
@@ -49,3 +51,10 @@ def report(wav, ref_wav):
     return {"notes": [{"name": n, "tip": t} for n, t in notes],
             "you": {k: round(v, 1) for k, v in you.items()},
             "native": {k: round(v, 1) for k, v in native.items()} if native else None}
+
+
+def pitch_range(wav):
+    """Pitch movement in semitones, also for short lines. None under 0.3 s of voice. Loudness doesn't change it."""
+    _, st = analyze.pitch_semitones(wav)
+    st = st[~np.isnan(st)]
+    return float(np.percentile(st, 90) - np.percentile(st, 10)) if len(st) >= 30 else None

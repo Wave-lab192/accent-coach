@@ -142,8 +142,8 @@ async def assess(text: str = Form(...), audio: UploadFile = File(...), mode: str
     result |= {"user_audio": f"/audio/{name}", "ref_audio": ref_url, "text": text, "audio_quality": quality}
     result |= judge(result, focus.strip(), mode)
     if mode == "melody":
-        v = voice.report(wav, load16k(AUDIO / Path(ref_url).name))
-        result["range"] = v and {"you": v["you"]["range_st"], "native": (v["native"] or v["you"])["range_st"]}
+        you, native = voice.pitch_range(wav), voice.pitch_range(load16k(AUDIO / Path(ref_url).name))
+        result["range"] = None if you is None or native is None else {"you": round(you, 1), "native": round(native, 1)}
     if mode == "check":
         result["checkup"] = checkup(result, voice.report(wav, load16k(AUDIO / Path(ref_url).name)))
     attempt, sounds = stats.save_attempt(result, mode, focus)
